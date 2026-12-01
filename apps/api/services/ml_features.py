@@ -157,13 +157,20 @@ def row_to_features(row: dict) -> list[float]:
 
 
 def logged_features(row: dict) -> list[float] | None:
-    """Вектор, сохранённый live-скором на входе. None если нет/старый.
+    """Вектор, сохранённый live-скором на входе. None если нет/старый/невалидный.
 
     (#ml-logged-flat-2026-11-25) Датасет trade_outcomes.jsonl ПЛОСКИЙ: логгер
-    пишет ml_score/ml_mode/ml_feature_version на верхнем уровне, а не plan.ml.
-    Поиск только в plan.ml/ml не находил вектор НИКОГДА — feature_source
-    показывал logged=0 при живом логировании в БД, и рассинхрон train/serve
-    оставался открытым, хотя контроллер вектор писал. Читаем оба источника.
+    пишет ml_score/ml_feature_version/ml_features на верхнем уровне, ключей
+    plan/ml в строке нет. Читаем все три формы.
+
+    (#ml-logged-parity-guard-2026-12-01) Версия фич при parity-правке robot_loop
+    НЕ менялась, поэтому строки эпохи «fv=7, но полей на входе не было»
+    неотличимы по номеру и попадали в обучение как logged с нулями. Граница
+    видна в телеметрии: #1377 (26.11 15:35) stop_distance_pct=0, #1378
+    (26.11 22:10) = 2.1396. Отбраковываем по НЕВОЗМОЖНЫМ значениям, а не по
+    дате: stop_distance_pct=0 не бывает ни в одном режиме (entry_zone есть
+    всегда), adx14=0 не бывает у трендового (tz_shadow.evaluated=true).
+    Возврат None → обучение пересчитает строку из gates, где значения реальные.
     """
     if not bool(getattr(settings, "ML_TRAIN_ON_LOGGED_FEATURES", True)):
         return None
@@ -182,10 +189,20 @@ def logged_features(row: dict) -> list[float] | None:
     except (TypeError, ValueError):
         return None
     if isinstance(vec, dict):
-        return [float(vec.get(k, 0.0)) for k in FEATURE_NAMES]
-    if isinstance(vec, list) and len(vec) == len(FEATURE_NAMES):
-        return [float(x) for x in vec]
-    return None
+        _d = vec
+    elif isinstance(vec, list) and len(vec) == len(FEATURE_NAMES):
+        _d = dict(zip(FEATURE_NAMES, vec))
+    else:
+        return None
+    try:
+        if float(_d.get("stop_distance_pct") or 0) <= 0:
+            return None
+        _reg = str(row.get("regime") or _plan(row).get("regime") or "")
+        if _reg.startswith("trend") and float(_d.get("adx14") or 0) <= 0:
+            return None
+    except (TypeError, ValueError):
+        return None
+    return [float(_d.get(k, 0.0)) for k in FEATURE_NAMES]
 
 
 def is_phantom_row(row: dict) -> bool:
