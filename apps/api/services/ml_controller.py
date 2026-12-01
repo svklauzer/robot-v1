@@ -155,15 +155,33 @@ class MLController:
 
     def evaluate_candidate(self, candidate: dict) -> dict:
         mode = self._mode()
+        labeler = self._get_labeler()
+        try:
+            _st = labeler.status() if labeler else {}
+        except Exception:  # noqa: BLE001 — штамп не на крит-пути
+            _st = {}
+        # (#ml-label-stamp-from-model-2026-12-01) Цель берём из МЕТА МОДЕЛИ.
+        # _ensure_model сверяет только feature_version/FEATURE_NAMES, поэтому
+        # модель, обученная на 0.5R, спокойно скорит при конфиге 0.25R до
+        # ближайшего retrain (окно до ML_RETRAIN_INTERVAL_SEC=24ч). Штамп из
+        # конфига записал бы её скорам цель 0.25 — и фильтр когорты принял бы
+        # их: ровно та инверсия 0.6484 → 0.4295 на одной когорте из 76 сделок.
         try:
             from services.ml_features import features_dict, FEATURE_VERSION
-            feat_log = {"feature_version": FEATURE_VERSION, "features": features_dict(candidate)}
+            _lk = _st.get("label_kind")
+            _lr = _st.get("label_min_r")
+            feat_log = {
+                "feature_version": FEATURE_VERSION,
+                "features": features_dict(candidate),
+                "label_kind": str(_lk or getattr(settings, "ML_LABEL_KIND", "net_r")),
+                "label_min_r": float(_lr if _lr is not None
+                                     else getattr(settings, "ML_LABEL_NET_R_MIN", 1.0)),
+            }
         except Exception:
             feat_log = {}
         if mode == "off":
             return {**_PASSTHROUGH, **feat_log}
         try:
-            labeler = self._get_labeler()
             ml_score = labeler.predict(candidate) if labeler else None
         except Exception:
             ml_score = None
@@ -171,16 +189,7 @@ class MLController:
             return {**feat_log, "mode": mode, "ml_score": None, "action": "passthrough",
                     "allow": True, "size_multiplier": 1.0, "reason": "ml_not_ready"}
         ver = self._model_version()
-        # (#ml-audit) Вектор, который ВИДЕЛ скор. Без него logged_features()
-        # всегда None, обучение пересчитывает фичи из филла закрытой сделки,
-        # а скор считался от середины зоны — рассинхрон train/serve.
-        try:
-            from services.ml_features import features_dict
-            ver = {**ver, "features": features_dict(candidate)}
-        except Exception:  # noqa: BLE001 — лог не на крит-пути
-            pass
 
-        base = {**ver, **feat_log, "ml_score": round(ml_score, 4)}
         if mode == "shadow":
             return {**base, "mode": "shadow", "action": "log_only", "allow": True,
                     "size_multiplier": 1.0, "reason": "shadow_logged"}

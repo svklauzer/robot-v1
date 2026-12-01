@@ -204,6 +204,16 @@ class MetaLabeler:
         scored = []
         for r in rows:
             fv = r.get("ml_feature_version")
+            # Когорта обязана быть размечена ТОЙ ЖЕ целью, что и текущая модель.
+            _lk = str(getattr(settings, "ML_LABEL_KIND", "net_r"))
+            _lr = float(getattr(settings, "ML_LABEL_NET_R_MIN", 1.0))
+            if str(r.get("ml_label_kind") or "") != _lk:
+                continue
+            try:
+                if abs(float(r.get("ml_label_min_r")) - _lr) > 1e-9:
+                    continue
+            except (TypeError, ValueError):
+                continue            
             ml = (r.get("plan") or {}).get("ml") or {}
             fv = fv if fv is not None else ml.get("feature_version")
             # (#ml-live-version) Строка БЕЗ версии — не наша модель. Смешивать
@@ -489,5 +499,11 @@ class MetaLabeler:
                 "min_train_samples": int(getattr(settings, "ML_MIN_TRAIN_SAMPLES", 150)),
                 "trained_at": meta.get("trained_at"), "samples": meta.get("samples"),
                 "win_rate": meta.get("win_rate"), "metrics": meta.get("metrics"),
-                "label_kind": meta.get("label_kind"), "feature_version": meta.get("feature_version"),
+                "label_kind": meta.get("label_kind"),
+                # (#ml-label-stamp-from-model-2026-12-01) Цель ОБУЧЕННОЙ модели —
+                # часть идентичности скора. Без неё контроллер штампует скор
+                # текущим конфигом, и при смене порога до retrain скоры старой
+                # цели попадают в когорту новой.
+                "label_min_r": meta.get("label_min_r"),
+                "feature_version": meta.get("feature_version"),
                 "last_attempt": last_attempt or None}
