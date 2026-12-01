@@ -229,9 +229,9 @@ services:
         value: "net_r"
       # 0.5R вместо 1.0: при 1.0 positives=66 на 20 фич (EPV 3.3) — модель
       # переобучена по построению. 0.5R включает модальных lock-победителей
-      # (0.65–0.75R) и поднимает EPV до читаемого.
+      # (0.65–0.75R) и поднимает EPV до читаемого. 01.12.2026 0.5 ==> 0.25
       - key: ML_LABEL_NET_R_MIN
-        value: "0.5"
+        value: "0.25"
       - key: ML_TRAIN_ON_LOGGED_FEATURES
         value: "true"
       - key: ML_ENTRY_PRICE_BASIS
