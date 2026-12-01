@@ -100,7 +100,7 @@ class Settings(BaseSettings):
     # Единственная точка переключения активной биржи. "htx" сохраняет текущее
     # поведение без единого изменения конфига — переключение на "okx" требует
     # явного действия владельца.
-    ACTIVE_EXCHANGE: str = "htx"
+    ACTIVE_EXCHANGE: str = "okx"
 
     # (#switch-guard-blind-2026-09-04) Выключатель гейта переключения биржи.
     # Гейт способен остановить ВСЮ новую торговлю — 04.09 он держал систему
@@ -657,14 +657,14 @@ class Settings(BaseSettings):
     # выброс на малой выборке, а не доказанный edge.
     # NB: боевая вселенная задаётся HTX_SYMBOLS в env Render — там ARB тоже
     # нужно убрать, иначе дефолт не применится.
-    HTX_SYMBOLS: str = "BTC/USDT,ETH/USDT,SOL/USDT,XRP/USDT,AVAX/USDT,TRX/USDT,ADA/USDT,DOT/USDT,LINK/USDT,LTC/USDT"
+    HTX_SYMBOLS: str = "BTC/USDT,ETH/USDT,SOL/USDT,XRP/USDT,DOGE/USDT,HYPE/USDT,LINK/USDT,LTC/USDT,CHIP/USDT,PI/USDT,BCH/USDT,ZEC/USDT,ADA/USDT,DOT/USDT,AVAX/USDT"
     # (#okx-universe-2026-09-12) Вселенная OKX. У каждой биржи свой листинг и
     # своя ликвидность: на OKX есть то, чего нет на HTX, и наоборот. Вселенная
     # следует за биржей ИСПОЛНЕНИЯ (ACTIVE_EXCHANGE) — переключение биржи само
     # переключает список. Пусто — берётся HTX_SYMBOLS, как было до ключа.
     # Список выбран владельцем 12.09 (research.okx_universe): CHIP и PI —
     # эксперимент, их нет на HTX.
-    OKX_SYMBOLS: str = "BTC/USDT,ETH/USDT,SOL/USDT,XRP/USDT,DOGE/USDT,HYPE/USDT,LINK/USDT,LTC/USDT,CHIP/USDT,PI/USDT"
+    OKX_SYMBOLS: str = "BTC/USDT,ETH/USDT,SOL/USDT,XRP/USDT,DOGE/USDT,HYPE/USDT,LINK/USDT,LTC/USDT,CHIP/USDT,PI/USDT,BCH/USDT,ZEC/USDT,ADA/USDT,DOT/USDT,AVAX/USDT"
     ALLOW_MARKET_MOCK: bool = False
     # Proxy for HTX/Huobi API (optional). Same format as TELEGRAM_PROXY_URL.
     HTX_PROXY_URL: str = ""
@@ -1874,7 +1874,7 @@ class Settings(BaseSettings):
     DYNAMIC_MARGIN_FAIR_SHARE: bool = False
     # Регулируемое плечо для размера по динамическому бюджету (нотионал = маржа×плечо).
     # 1.0 = без плеча (как сейчас, smart leverage off). Поднимай для live-фьючерсов.
-    DYNAMIC_MARGIN_LEVERAGE: float = 1.0
+    DYNAMIC_MARGIN_LEVERAGE: float = 10.0
     # Грейд больше не режет капитал сам по себе: после включения entry/TP-reach
     # enforce B означает «публичная уверенность ниже A», а не «сделка должна быть
     # вдвое меньше». Реальный верхний ограничитель — dynamic budget +
@@ -2171,7 +2171,7 @@ class Settings(BaseSettings):
     # никогда не сужается (см. services/setup_reach.py: сужение цели по
     # статистике срезало прибыльный хвост, ухудшило P&L, поэтому выключено
     # по умолчанию).
-    TREND_TP2_DYNAMIC_ENABLED: bool = False   # OFF — включать осознанно после paper-теста
+    TREND_TP2_DYNAMIC_ENABLED: bool = True   # OFF — включать осознанно после paper-теста
     TREND_TP2_DYNAMIC_TF: str = "1h"          # ТФ, откуда берём ADX/ATR/KAMA
     TREND_TP2_DYNAMIC_MAX_R_MULT: float = 6.0 # потолок множителя
     TREND_TP2_DYNAMIC_ADX_BASE: float = 23.0  # ADX ниже — вклад силы тренда = 0 (порог ТЗ)
