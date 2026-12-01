@@ -189,6 +189,11 @@ class MLController:
             return {**feat_log, "mode": mode, "ml_score": None, "action": "passthrough",
                     "allow": True, "size_multiplier": 1.0, "reason": "ml_not_ready"}
         ver = self._model_version()
+        # (#ml-base-restored-2026-12-01) feat_log уже несёт вектор и штамп цели,
+        # ver — версию модели. Второй вызов features_dict не нужен, но сама
+        # сборка base обязательна: без неё все четыре ветки ниже падали с
+        # NameError, robot_loop глотал их fail-open'ом и писал ml_score=None.
+        base = {**ver, **feat_log, "ml_score": round(ml_score, 4)}
 
         if mode == "shadow":
             return {**base, "mode": "shadow", "action": "log_only", "allow": True,
