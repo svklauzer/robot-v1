@@ -657,7 +657,7 @@ class Settings(BaseSettings):
     # выброс на малой выборке, а не доказанный edge.
     # NB: боевая вселенная задаётся HTX_SYMBOLS в env Render — там ARB тоже
     # нужно убрать, иначе дефолт не применится.
-    HTX_SYMBOLS: str = "BTC/USDT,ETH/USDT,SOL/USDT,XRP/USDT,DOGE/USDT,HYPE/USDT,LINK/USDT,LTC/USDT,CHIP/USDT,PI/USDT,BCH/USDT,ZEC/USDT,ADA/USDT,DOT/USDT,AVAX/USDT"
+    HTX_SYMBOLS: str = "BTC/USDT,ETH/USDT,SOL/USDT,XRP/USDT,DOGE/USDT,HYPE/USDT,LINK/USDT,LTC/USDT,BCH/USDT,ZEC/USDT,ADA/USDT,DOT/USDT,AVAX/USDT"
     # (#okx-universe-2026-09-12) Вселенная OKX. У каждой биржи свой листинг и
     # своя ликвидность: на OKX есть то, чего нет на HTX, и наоборот. Вселенная
     # следует за биржей ИСПОЛНЕНИЯ (ACTIVE_EXCHANGE) — переключение биржи само
