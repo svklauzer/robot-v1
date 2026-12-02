@@ -1515,9 +1515,9 @@ class Settings(BaseSettings):
     # уходит лишь чувствительность к рядовым колебаниям.
     OB_POSITION_OBI_CONFIRM: float = 0.05        # 0.15 → почти нейтрально
     OB_POSITION_WALL_CONFIRM_SHARE: float = 0.20 # 0.30 → стенка менее критична
-    OB_POSITION_OBI_HARD_VETO: float = 0.80      # 0.45 → режем лишь экстремум
+    OB_POSITION_OBI_HARD_VETO: float = 0.45      # 0.45 → режем лишь экстремум
     OB_POSITION_WALL_RESCUE_MAX_ADVERSE_OBI: float = 0.60   # 0.35
-    OB_POSITION_CVD_ENTRY_BLOCK_RATIO: float = 0.70         # 0.35 → нужен явный поток против
+    OB_POSITION_CVD_ENTRY_BLOCK_RATIO: float = 0.25         # 0.35 → нужен явный поток против
     OB_POSITION_CVD_MIN_TRADES: int = 25
     OB_POSITION_CVD_THIN_RATIO: float = 0.98     # тонкая выборка режет только при 100% против
     # (#cvd-noise-2026-07-28) 3 → 15. На трёх сделках CVD тоже вырождается в
