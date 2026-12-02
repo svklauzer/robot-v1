@@ -13,7 +13,7 @@ services:
     runtime: docker
     dockerfilePath: apps/api/Dockerfile
     dockerContext: apps/api
-    plan: starter          # $7/мес, 512 MB RAM — free засыпает, недопустимо
+    plan: 1c-2g          # $7/мес, 512 MB RAM — free засыпает, недопустимо
     region: singapore
     branch: main
     autoDeploy: true
