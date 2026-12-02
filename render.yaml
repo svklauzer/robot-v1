@@ -281,7 +281,7 @@ services:
       - key: TREND_TRIGGER_MODE
         value: "enforce"
       - key: TREND_MAX_EXTENSION_ATR
-        value: "2.5"
+        value: "1.8"
       - key: TZ_ADX_MIN
         value: "18.0"
       - key: TZ_STOCH_ZONE
@@ -366,7 +366,7 @@ services:
       # Ноябрь: ext<0 −1.01/tr (24 сделки). Требует патча trend_trigger.
       # Флаг отдельный: 0.0 — рабочее значение порога, а не «выключено».
       - key: TREND_MIN_EXTENSION_ENABLED
-        value: "false"
+        value: "true"
       - key: TREND_MIN_EXTENSION_ATR
         value: "0.0"
       # Гейт импульса ловит КОНТР-сторону: шорт при bullish 15m = продажа в
@@ -422,7 +422,7 @@ services:
       # вдвое. Стенд на свечах: +12..24 п.п. на 485 сделках. Гейт смешанной
       # награды при входе от неё отвязан (MIN_NET_RR_BLENDED_TP1_SHARE).
       - key: TP1_PARTIAL_ENABLED
-        value: "false"
+        value: "true"
 
       # Breakeven Lock (Фиксация прибыли)
       # Для микро-скальпа до TP1 замок BE вреден, так как зазор внутри шума
@@ -430,10 +430,10 @@ services:
         value: "true"
       # Взводим замок фиксации только когда прошли 0.70% движения
       - key: BREAKEVEN_LOCK_ARM_PCT
-        value: "1.20"
+        value: "1.00"
       # Ставим пол фиксации на 0.25%, чтобы гарантированно защитить прибыль с учетом комиссий
       - key: BREAKEVEN_LOCK_FLOOR_PCT
-        value: "0.70"
+        value: "0.65"
       - key: BREAKEVEN_LOCK_HARD_FLOOR_PCT
         value: "-0.10"
       - key: BREAKEVEN_LOCK_COST_BUFFER_PCT
@@ -464,7 +464,7 @@ services:
       # Если историческая статистика показывает, что цель по символу сбывается реже, 
       # чем требует математика RR — такой вход блокируется до старта.
       - key: TP_REACH_MODE
-        value: "shadow"
+        value: "enforce"
       # Вход при импульсе 15m по тренду (#momentum-late-2026-09-12): в тени
       # вердикт пишется в план сделки, enforce — такой вход не открывается.
       # 3. Включаем блокировку входов, если импульс 15м уже перегрет
@@ -484,7 +484,7 @@ services:
       - key: CRT_MIN_RR_TP1          
         value: "0.30"   # Еще сильнее снижен RR для мгновенной фиксации первой цели
       - key: CRT_MIN_SETUP_SCORE     
-        value: "60.0"   # Робот перестанет брать зашумленные сетапы со score 35-55
+        value: "72.0"   # Робот перестанет брать зашумленные сетапы со score 35-55
       - key: CRT_REQUIRE_CISD        
         value: "true"  # Dключено жесткое подтверждение
       - key: CRT_STOP_BUFFER_PCT     
@@ -533,7 +533,7 @@ services:
       - key: RANGE_MIN_TP1_NET_PCT
         value: "0.80"
       - key: RANGE_MIN_SETUP_SCORE   
-        value: "60.0"   # Робот перестанет брать зашумленные сетапы со score 35-55
+        value: "68.0"   # Робот перестанет брать зашумленные сетапы со score 35-55
       - key: RANGE_ENTRY_RSI_MIN     
         value: "20.0"   # Расширен диапазон RSI (вход при глубоком перепроданности)
       - key: RANGE_ENTRY_RSI_MAX     
@@ -695,7 +695,7 @@ services:
       # худший бакет «только MSS» — −1.72% на номинал против −0.14% у сделок
       # с одним FVG.
       - key: CRT_LTF_CONFIRM
-        value: "fvg"
+        value: "both"
 
       # ── Symbol guard ──────────────────────────────────────────────────────
       - key: SYMBOL_PERF_BLOCK_MAX_WINRATE

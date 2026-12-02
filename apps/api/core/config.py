@@ -251,7 +251,7 @@ class Settings(BaseSettings):
     TREND_TRIGGER_ENABLED: bool = True
     TREND_TRIGGER_TF: str = "15m"
     # # 24.11: ноябрь ext>2 −0.677/tr; бакет 3.5–4.5 пуст (порог 4.5 не связывал)
-    TREND_MAX_EXTENSION_ATR: float = 2.5
+    TREND_MAX_EXTENSION_ATR: float = 1.8
     # (#reversal-min-ext-2026-11-24) НИЖНЯЯ граница extension. Верхний порог
     # смотрел только «цена улетела от опоры», но не «цена ещё ПРОТИВ тренда»:
     # extension < 0 = откат не завершён, возобновления нет — вход ловит нож.
@@ -260,7 +260,7 @@ class Settings(BaseSettings):
     # на верной стороне EMA20, то есть чтобы откат уже сменился возобновлением.
     # Флаг отдельный, потому что 0.0 — РАБОЧЕЕ значение порога, а не «выключено»:
     # выключение делается флагом, а не подстановкой отрицательного числа.
-    TREND_MIN_EXTENSION_ENABLED: bool = False
+    TREND_MIN_EXTENSION_ENABLED: bool = True
     TREND_MIN_EXTENSION_ATR: float = 0.0
     
     # shadow — считать и писать в план, вход НЕ блокировать.
@@ -389,7 +389,7 @@ class Settings(BaseSettings):
     # выборку — на трёх точках частота это не частота.
     TP_REACH_MIN_UNCENSORED_SAMPLE: int = 12
 
-    TP_REACH_MODE: str = "shadow"
+    TP_REACH_MODE: str = "enforce"
     # Запас к порогу частоты. 1.0 — порог ровно 1/(1+RR), без запаса.
     #
     # Порога «во сколько раз TP1 может превышать медианный ход» больше НЕТ, и
@@ -901,13 +901,13 @@ class Settings(BaseSettings):
     # требует flow_against ИЛИ ухода за hard_floor (−0.35%), т.е. не по вику.
     # 24.11: синхрон с render; 
     # breakeven_lock 20 сделок +3.58, 100% win (был −26.62 на arm 0.45)    
-    BREAKEVEN_LOCK_ARM_PCT: float = 1.20
+    BREAKEVEN_LOCK_ARM_PCT: float = 1.00
     # Уровень результата (%), на котором фиксируемся после вооружения:
     # как только текущий профит откатил к этому полу — выходим тут, а не
     # ждём failed_setup_exit на -0.6/-0.9%.
     # (#leak-be-lock-2026-07-09) 0.10→0.15: пол должен покрывать round-trip издержки
     # swap (~0.12%) — фиксация на +0.10% давала около-нулевой/минусовой нетто.
-    BREAKEVEN_LOCK_FLOOR_PCT: float = 0.70  # ПОДНЯТО с 0.10 — покрывает round-trip + буфер # 24.11: синхрон с render
+    BREAKEVEN_LOCK_FLOOR_PCT: float = 0.65  # ПОДНЯТО с 0.10 — покрывает round-trip + буфер # 24.11: синхрон с render
     # (#be-floor-cost-2026-07-25) Пол выше — ЭТО НИЖНЯЯ ГРАНИЦА КОНФИГА, а не
     # итоговый пол. Эффективный пол считается в exit_policy как
     # max(этот, round_trip_издержки + буфер ниже) — иначе «безубыток-замок»
@@ -1194,7 +1194,7 @@ class Settings(BaseSettings):
     RANGE_TP2_DYNAMIC_ADX_BASE: float = 15.0    # range обычно ниже трендового порога 23
     RANGE_TP2_DYNAMIC_ADX_SPAN: float = 15.0
     RANGE_STOP_ATR_MULT: float = 0.6 # 24.11: стоп 2.39% при MFE 0.62% и tp1reach 0% — стоп в 4 раза дальше типичного хода
-    RANGE_MIN_SETUP_SCORE: float = 60.0 
+    RANGE_MIN_SETUP_SCORE: float = 68.0 
     # Range-шорт от верхней границы коридора (требует futures-исполнения).
     RANGE_ALLOW_SHORT: bool = True
     # (#audit-2026-08-27) Раньше читался через strategy_profiles._b(..., True)
@@ -1229,7 +1229,7 @@ class Settings(BaseSettings):
     # «только MSS» — худший (−1.72% на номинал), «только FVG» — почти ноль
     # (−0.14%) на одиннадцати сделках. MSS остаётся бонусом к оценке сетапа,
     # но входить по нему одному больше нельзя.
-    CRT_LTF_CONFIRM: str = "fvg"         # "fvg" | "either" | "both" | "off"
+    CRT_LTF_CONFIRM: str = "both"         # "fvg" | "either" | "both" | "off"
     # (#crt-part13-2026-07-10) CISD-чек из LTF Sequence (CRT→CISD→OTE→MSS→IDM):
     # манипуляционная свеча C2 должна ЗАКРЫТЬСЯ против свипа (свип CRH →
     # медвежье закрытие ниже открытия; свип CRL → бычье выше открытия) — это и
@@ -1270,7 +1270,7 @@ class Settings(BaseSettings):
     CRT_MIN_RR_TP1: float = 0.30 
     CRT_ALLOW_LONG: bool = True 
     CRT_ALLOW_SHORT: bool = True
-    CRT_MIN_SETUP_SCORE: float = 60.0 # 24.11: синхрон с render (было 55): fvg-подтверждение возвращено, планка 60 держит частоту
+    CRT_MIN_SETUP_SCORE: float = 72.0 # 24.11: синхрон с render (было 55): fvg-подтверждение возвращено, планка 60 держит частоту
     # (#leak-B) Фейдить вход не только по ярлыку тренда (часто "mixed"/"flat"),
     # но и по моментуму HTF/MTF: long не берём при bearish/oversold, short — при
     # bullish/overheated. Лечит контртрендовые crt_bull_sweep лонги в медвежьей
@@ -2200,8 +2200,8 @@ class Settings(BaseSettings):
     # 485 сделок, проскальзывание стопа 0.05%): без фиксации +12..14 п.п. при
     # выходе на TP2, +21..24 с трейлом; плюс в обеих половинах, в поздней
     # +1.7..+5.3. Плата — проскальзывание стопа всей позиции на возврате к TP1.
-    TP1_PARTIAL_ENABLED: bool = False
-    TP1_PARTIAL_CLOSE_SHARE: float = 0.35
+    TP1_PARTIAL_ENABLED: bool = True
+    TP1_PARTIAL_CLOSE_SHARE: float = 0.40
 
     # (#progressive-tp2-2026-09-03) TP2 перестаёт быть ПОТОЛКОМ и становится
     # ЭТАПОМ. Раньше достижение TP2 закрывало позицию целиком по цене ровно tp2
@@ -2402,8 +2402,8 @@ class Settings(BaseSettings):
     # 0.55 → 0.40: эффективный порог = max(arm, floor/(1-give)). Пока arm стоял
     # 0.55, снижение пола ничего не меняло — связывал именно arm. Теперь порог
     # задаёт пол (0.30/0.75 = 0.40), а arm просто не мешает.
-    TREND_CAPTURE_ARM_PCT: float = 0.25
-    TREND_CAPTURE_GIVEBACK_SHARE: float = 0.25
+    TREND_CAPTURE_ARM_PCT: float = 0.65
+    TREND_CAPTURE_GIVEBACK_SHARE: float = 0.30
     # (#band-floor-2026-07-27) Собственный пол яруса 2, НИЖЕ общего
     # MIN_PROTECTIVE_EXIT_PCT. Замер после 3 суток в бою: band не сработал НИ РАЗУ.
     # Причина — порог вооружения связан полом, а не параметром arm:
@@ -2417,7 +2417,7 @@ class Settings(BaseSettings):
     # Порог вооружения становится 0.30/0.75 = 0.40% MFE.
     # Замер: новая выборка +1.31 USDT, калибровочная −0.41 (ярус иногда
     # перехватывает будущего раннера у ride) → суммарно +0.90.
-    TREND_CAPTURE_FLOOR_PCT: float = 0.30
+    TREND_CAPTURE_FLOOR_PCT: float = 0.50
 
     # Минимальная защищаемая прибыль для exit-политики, чтобы не фиксировать микро-движения.
     # (#gate-recalib-2026-07-25) 1.80 → 0.40. Порог 1.80 калибровался, когда попадал
