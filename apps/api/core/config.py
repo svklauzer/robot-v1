@@ -481,7 +481,7 @@ class Settings(BaseSettings):
     # =========================
     TZ_USE_DYNAMIC_ATR_STOPS: bool = True  # ВКЛЮЧЕНО: адаптивные стопы от волатильности
     TZ_STOP_MIN_DIST_ATR_MULT: float = 3  # Мин. дистанция стопа = ATR * 3
-    TZ_EXIT_KAMA_BUFFER_ATR_MULT: float = 2.0  # Буфер выхода KAMA = ATR * 2.0
+    TZ_EXIT_KAMA_BUFFER_ATR_MULT: float = 1.2  # Буфер выхода KAMA = ATR * 2.0 ==> 1.2 03.12.2026
     TZ_STOP_LOSS_ATR_MULT: float = 4  # Уровень стоп-лосса = ATR * 4
 
     # Аварийный жесткий стоп (% от цены входа) - защита от краха/сквиза
@@ -725,7 +725,7 @@ class Settings(BaseSettings):
     # осталась в пределах дневного лимита: 5 × RISK_PER_TRADE_PCT(1.0) = 5%
     # эквити против MAX_DAILY_LOSS_PCT=6. Совпадает с ANTI_DRAIN_MAX_OPEN_POSITIONS.
     # Запас в один стоп: портфель целиком в убытке не закрывает день.
-    CORR_CLUSTER_PORTFOLIO_MAX_SAME_DIR: int = 15 # 24.11: 21–22.11 все шорты ушли в минус разом (−5.48 / −17.21) — портфельный потолок направления
+    CORR_CLUSTER_PORTFOLIO_MAX_SAME_DIR: int = 2 # 24.11: 21–22.11 все шорты ушли в минус разом (−5.48 / −17.21) — портфельный потолок направления
     # Карантин после стопа — за повтор СВОЕГО сетапа. Тренд-продолжение и свип
     # CRT это разные гипотезы; запрещать проверку одной из-за провала другой
     # на том же символе нечем обосновать.
@@ -1338,8 +1338,8 @@ class Settings(BaseSettings):
     # победители TRX #272 (+10.97, 4h RSI 63) и #281 (4h RSI 53) не задеваются,
     # ETH #271 (+0.26, ~70 на входе) прошёл бы; режутся ETH #276 (77) и SOL #278 (72.8).
     TREND_HTF_EXTREME_VETO: bool = True
-    TREND_HTF_RSI_HARD_OVERHEAT: float = 72.0
-    TREND_HTF_RSI_HARD_OVERSOLD: float = 28.0
+    TREND_HTF_RSI_HARD_OVERHEAT: float = 67.0
+    TREND_HTF_RSI_HARD_OVERSOLD: float = 33.0
 
     # --- Scalp risk profile (trade_mode="scalp" / regime="range") ---
     # Скальп — маленькая позиция, мелкое движение, мелкие абсолютные суммы.

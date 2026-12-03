@@ -207,7 +207,7 @@ services:
       - key: CORR_CLUSTER_PER_ENGINE
         value: "true"
       - key: CORR_CLUSTER_PORTFOLIO_MAX_SAME_DIR
-        value: "3"
+        value: "2"
       - key: REENTRY_COOLDOWN_PER_ENGINE
         value: "true"
       
@@ -340,7 +340,7 @@ services:
       - key: TZ_STOP_MIN_DIST_ATR_MULT
         value: "3"
       - key: TZ_EXIT_KAMA_BUFFER_ATR_MULT
-        value: "2.0"       # Буфер выхода
+        value: "1.2"       # Буфер выхода
       - key: TZ_STOP_LOSS_ATR_MULT
         value: "4.0"
       - key: TZ_EXIT_ADX_FADE
