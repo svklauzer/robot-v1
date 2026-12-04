@@ -1,0 +1,303 @@
+"""Ход цены после входа по свечам — независимо от наших выходов (#market-path-2026-12-04).
+
+Зачем
+-----
+Гейт достижимости раньше мерил, как часто цель «бывает», по MFE наших же
+закрытых сделок. Но MFE обрывается там, где мы вышли: полоса фиксации до TP1,
+стоп на TP1 после TP1, ride, бэкстопы. Каждый такой выход записывался как
+«рынок не дал», и гейт учился на решениях контура выхода (разбор 04.12:
+частота TP1 по журналу 28%, а фактический результат тренда ≈ −0.1R, не −0.5R,
+который из неё следует; в декабре TP2 «не достигался» в 100% — после TP1 стоп
+стоит на TP1 и снимает раннер на первом откате).
+
+Здесь ход цены берётся по свечам биржи от входа до касания ИСХОДНОГО стопа или
+до горизонта — что раньше. Наши выходы на него не влияют.
+
+Единицы — R этой сделки: ход / |вход − исходный стоп|. Так траектории сделок с
+разной шириной стопа складываются в одну выборку, а план кандидата (TP1, TP2 в
+его собственных R) проигрывается на всех сразу.
+
+Свеча — [max_R, min_R, close_R] относительно входа, со знаком «в нашу сторону».
+Внутри свечи порядок экстремумов неизвестен: если в одной свече задеты и цель,
+и стоп, считаем, что сначала стоп (консервативно).
+
+Горизонт — TP_REACH_PATH_HORIZON_HOURS (48): по выгрузке 12.06–04.12 медиана
+удержания 1.8 ч, 99% сделок закрываются за 45 ч, максимум 70 ч.
+"""
+from __future__ import annotations
+
+import math
+import time
+from datetime import datetime, timedelta, timezone
+
+from core.config import settings
+
+PATH_VERSION = 1
+TIMEFRAME = "5m"
+BAR_MS = 5 * 60 * 1000
+_FETCH_LIMIT = 300
+
+_CACHE: dict = {"ts": 0.0, "rows": []}
+
+
+# ── построение траектории ───────────────────────────────────────────────────
+
+def build_path(*, side: str, entry: float, stop: float, candles: list) -> list[list[float]]:
+    """Свечи [ts, o, h, l, c, v] → [[max_R, min_R, close_R], ...] до касания стопа."""
+    risk = abs(float(entry) - float(stop))
+    if risk <= 0 or float(entry) <= 0:
+        return []
+    is_long = str(side).lower() in ("long", "buy")
+    out: list[list[float]] = []
+    for c in candles:
+        hi, lo, cl = float(c[2]), float(c[3]), float(c[4])
+        if is_long:
+            up, down, close = (hi - entry) / risk, (lo - entry) / risk, (cl - entry) / risk
+        else:
+            up, down, close = (entry - lo) / risk, (entry - hi) / risk, (entry - cl) / risk
+        out.append([round(up, 3), round(down, 3), round(close, 3)])
+        if down <= -1.0:
+            break
+    return out
+
+
+# ── лестница плана на траектории ────────────────────────────────────────────
+
+def simulate(bars: list, *, r1: float, r2: float, lock_r: float,
+             partial_share: float = 0.0, cost_r: float = 0.0) -> float:
+    """Результат плана в R на одной траектории.
+
+    Лестница — как в signal_lifecycle: до TP1 действует исходный стоп (−1R);
+    на TP1 фиксируется доля partial_share, стоп остатка переезжает на lock_r;
+    остаток выходит на TP2 или на lock_r. Горизонт кончился — выход по закрытию
+    последней свечи. Издержки вычитаются один раз (cost_r — круг в R).
+    """
+    if not bars:
+        return 0.0
+    share = min(max(float(partial_share), 0.0), 1.0)
+    i, n = 0, len(bars)
+    while i < n:
+        up, down, _ = bars[i]
+        if down <= -1.0:                      # стоп; в одной свече со TP1 — стоп первым
+            return -1.0 - cost_r
+        if up >= r1:
+            break
+        i += 1
+    else:
+        return bars[-1][2] - cost_r          # горизонт до TP1
+    banked = share * r1
+    runner = 1.0 - share
+    if runner <= 0:
+        return banked - cost_r
+    # раннер — со следующей свечи: порядок внутри свечи TP1 неизвестен
+    for up, down, _ in bars[i + 1:]:
+        if down <= lock_r:                   # откат к замку; в одной свече с TP2 — замок
+            return banked + runner * lock_r - cost_r
+        if up >= r2:
+            return banked + runner * r2 - cost_r
+    # горизонт кончился с открытым раннером: по закрытию, но не ниже замка
+    return banked + runner * max(bars[-1][2], lock_r) - cost_r
+
+
+def plan_stats(paths: list[list], *, r1: float, r2: float, lock_r: float,
+               partial_share: float = 0.0, cost_r: float = 0.0) -> dict:
+    """Ожидание плана в R по траекториям и его стандартная ошибка."""
+    res = [simulate(p, r1=r1, r2=r2, lock_r=lock_r, partial_share=partial_share, cost_r=cost_r)
+           for p in paths if p]
+    n = len(res)
+    if n == 0:
+        return {"n": 0}
+    ev = sum(res) / n
+    var = sum((r - ev) ** 2 for r in res) / (n - 1) if n > 1 else 0.0
+    se = math.sqrt(var / n) if n > 1 else float("inf")
+    reach1 = sum(1 for p in paths if p and _reaches(p, r1)) / n
+    reach2 = sum(1 for p in paths if p and _reaches(p, r2)) / n
+    return {"n": n, "ev_r": round(ev, 4), "se_r": round(se, 4),
+            "p_tp1_before_stop": round(reach1, 4), "p_tp2_before_stop": round(reach2, 4)}
+
+
+def _reaches(bars: list, r: float) -> bool:
+    for up, down, _ in bars:
+        if down <= -1.0:
+            return False
+        if up >= r:
+            return True
+    return False
+
+
+def best_tp2(paths: list[list], *, r1: float, r2_max: float, lock_r: float,
+             partial_share: float = 0.0, cost_r: float = 0.0, step: float = 0.25) -> tuple[float, dict]:
+    """TP2 в R из [r1 + step, r2_max], при котором ожидание плана наибольшее.
+
+    Только ПОДТЯГИВАЕТ цель: дальше r2_max (то, что поставила стратегия) не
+    уходит. Цель берётся из распределения хода цены, а проверка гейта — знак
+    ожидания плана целиком; это разные вопросы: даже лучший TP2 может не
+    сделать план положительным, и тогда гейт его отвергнет.
+    """
+    best_r2, best = float(r2_max), plan_stats(paths, r1=r1, r2=r2_max, lock_r=lock_r,
+                                             partial_share=partial_share, cost_r=cost_r)
+    r = r1 + step
+    while r < r2_max - 1e-9:
+        s = plan_stats(paths, r1=r1, r2=r, lock_r=lock_r, partial_share=partial_share, cost_r=cost_r)
+        if s.get("n") and s["ev_r"] > best.get("ev_r", -1e9) + 1e-9:
+            best_r2, best = r, s
+        r += step
+    return round(best_r2, 4), best
+
+
+# ── выборка траекторий ──────────────────────────────────────────────────────
+
+def _engine(regime: str) -> str:
+    from services.exposure_guard import ExposureGuard
+
+    return ExposureGuard.engine_of_regime(str(regime or "").lower())
+
+
+def load_paths(db, *, regime: str, ttl_sec: float = 900.0) -> tuple[list[list], str]:
+    """Траектории закрытых сделок в окне ML: сначала того же режима, при
+    нехватке — того же движка. Возвращает (траектории, источник)."""
+    rows = _load_rows(db, ttl_sec)
+    min_sample = int(getattr(settings, "TP_REACH_MIN_SAMPLE", 30))
+    same = [p for r, p in rows if r == str(regime)]
+    if len(same) >= min_sample:
+        return same, "regime"
+    eng = _engine(regime)
+    pool = [p for r, p in rows if _engine(r) == eng]
+    return pool, "engine"
+
+
+def _load_rows(db, ttl_sec: float) -> list[tuple[str, list]]:
+    now = time.time()
+    if now - float(_CACHE["ts"]) < ttl_sec and _CACHE["rows"]:
+        return _CACHE["rows"]
+    rows: list[tuple[str, list]] = []
+    try:
+        from models.signal import Signal
+
+        window = float(getattr(settings, "ML_TRAIN_WINDOW_DAYS", 65.0))
+        cutoff = datetime.now(timezone.utc) - timedelta(days=window)
+        q = db.query(Signal).filter(Signal.status == "closed", Signal.closed_at >= cutoff)
+        for s in q.all():
+            plan = s.plan_json if isinstance(s.plan_json, dict) else {}
+            mp = plan.get("market_path") if isinstance(plan.get("market_path"), dict) else None
+            if not mp or mp.get("v") != PATH_VERSION or not mp.get("complete"):
+                continue
+            rows.append((str(plan.get("regime") or ""), mp.get("bars") or []))
+    except Exception:
+        return _CACHE["rows"]
+    _CACHE["ts"], _CACHE["rows"] = now, rows
+    return rows
+
+
+# ── дособор по закрытым сделкам ─────────────────────────────────────────────
+
+def initial_stop(signal) -> float | None:
+    """Исходный стоп: после TP1 signal.stop_price перезаписан замком."""
+    plan = signal.plan_json if isinstance(signal.plan_json, dict) else {}
+    if plan.get("initial_stop"):
+        return float(plan["initial_stop"])
+    lc = plan.get("lifecycle") if isinstance(plan.get("lifecycle"), dict) else {}
+    entry = float(lc.get("entry_price") or 0)
+    dist = ((plan.get("ml") or {}).get("features") or {}).get("stop_distance_pct")
+    if entry > 0 and dist:
+        d = float(dist) / 100.0
+        return entry * (1 - d) if str(signal.side).lower() == "long" else entry * (1 + d)
+    if str(signal.closed_reason or "") in ("post_tp1_lock_stop", "breakeven_stop", "adaptive_post_tp1_stop"):
+        return None  # стоп перезаписан, восстановить нечем
+    return float(signal.stop_price) if signal.stop_price else None
+
+
+def _fill_ts(signal) -> datetime | None:
+    plan = signal.plan_json if isinstance(signal.plan_json, dict) else {}
+    raw = ((plan.get("lifecycle") or {}).get("first_seen_at")) or signal.opened_at
+    if raw is None:
+        return None
+    try:
+        ts = raw if isinstance(raw, datetime) else datetime.fromisoformat(str(raw))
+    except ValueError:
+        return None
+    return ts if ts.tzinfo else ts.replace(tzinfo=timezone.utc)
+
+
+def collect(signal, market=None) -> dict | None:
+    """Траектория одной закрытой сделки, либо None, если горизонт ещё не прошёл."""
+    plan = signal.plan_json if isinstance(signal.plan_json, dict) else {}
+    lc = plan.get("lifecycle") if isinstance(plan.get("lifecycle"), dict) else {}
+    entry = float(lc.get("entry_price") or 0)
+    stop = initial_stop(signal)
+    fill = _fill_ts(signal)
+    if entry <= 0 or not stop or fill is None:
+        # восстановить исходный стоп нечем — повторять бессмысленно
+        return {"v": PATH_VERSION, "complete": False, "error": "no_entry_or_stop", "attempts": 3}
+    horizon_h = float(getattr(settings, "TP_REACH_PATH_HORIZON_HOURS", 48.0))
+    # первая полная свеча ПОСЛЕ исполнения: в свече входа экстремумы до филла
+    start_ms = (int(fill.timestamp() * 1000) // BAR_MS + 1) * BAR_MS
+    end_ms = start_ms + int(horizon_h * 3600 * 1000)
+    now_ms = int(time.time() * 1000)
+
+    if market is None:
+        from services.market_data import MarketDataService
+
+        market = MarketDataService(exchange=getattr(signal, "exchange", None))
+    candles: list = []
+    since = start_ms
+    while since < min(end_ms, now_ms):
+        batch = market.ohlcv_since(signal.symbol, TIMEFRAME, since, _FETCH_LIMIT) or []
+        batch = [c for c in batch if start_ms <= int(c[0]) < end_ms]
+        if not batch:
+            break
+        candles.extend(batch)
+        since = int(batch[-1][0]) + BAR_MS
+        bars = build_path(side=signal.side, entry=entry, stop=stop, candles=candles)
+        if bars and bars[-1][1] <= -1.0:
+            break
+    bars = build_path(side=signal.side, entry=entry, stop=stop, candles=candles)
+    stopped = bool(bars) and bars[-1][1] <= -1.0
+    if not stopped and now_ms < end_ms:
+        return None  # горизонт ещё идёт — дособерём позже
+    if not bars:
+        # биржа не отдала историю (у HTX нет запроса «свечи с момента»)
+        return {"v": PATH_VERSION, "complete": False, "error": "no_candles"}
+    return {"v": PATH_VERSION, "tf": TIMEFRAME, "horizon_h": horizon_h,
+            "entry": entry, "initial_stop": round(stop, 10),
+            "stopped": stopped, "complete": bool(bars), "bars": bars}
+
+
+def backfill(db, *, limit: int | None = None) -> dict:
+    """Дособрать траектории закрытым сделкам окна, у которых их нет."""
+    if not bool(getattr(settings, "TP_REACH_PATH_ENABLED", True)):
+        return {"collected": 0, "skipped": "disabled"}
+    from models.signal import Signal
+
+    limit = int(limit if limit is not None else getattr(settings, "TP_REACH_PATH_BACKFILL_PER_TICK", 3))
+    window = float(getattr(settings, "ML_TRAIN_WINDOW_DAYS", 65.0))
+    cutoff = datetime.now(timezone.utc) - timedelta(days=window)
+    done = 0
+    pending = 0
+    q = (db.query(Signal)
+         .filter(Signal.status == "closed", Signal.closed_at >= cutoff)
+         .order_by(Signal.closed_at.desc()))
+    for s in q.all():
+        if done >= limit:
+            break
+        plan = dict(s.plan_json) if isinstance(s.plan_json, dict) else {}
+        mp = plan.get("market_path") if isinstance(plan.get("market_path"), dict) else None
+        if mp and (mp.get("complete") or int(mp.get("attempts", 0)) >= 3):
+            continue
+        try:
+            path = collect(s)
+        except Exception as exc:  # noqa: BLE001 — биржа недоступна: попробуем позже
+            path = {"v": PATH_VERSION, "complete": False, "error": str(exc)[:200],
+                    "attempts": int((mp or {}).get("attempts", 0)) + 1}
+        if path is None:
+            pending += 1
+            continue
+        if not path.get("complete"):
+            path["attempts"] = max(int(path.get("attempts", 0)), int((mp or {}).get("attempts", 0)) + 1)
+        plan["market_path"] = path
+        s.plan_json = plan
+        done += 1
+    if done:
+        db.flush()
+        _CACHE["ts"] = 0.0
+    return {"collected": done, "pending_horizon": pending}

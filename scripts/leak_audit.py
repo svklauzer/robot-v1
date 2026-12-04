@@ -16,6 +16,10 @@
   5. Вход maker / taker по движкам.
   6. Геометрия: результат в R по отношению цели к стопу (тренд — TP1, CRT — TP2),
      основание гейта TARGET_GEOMETRY_* (#target-geometry-2026-12-04).
+  7. Гейт достижимости TP_REACH: исходы сделок, которые он пропустил бы и
+     заблокировал бы, отдельно на нормальной и плохой геометрии.
+  8. Гейт по ходу цены (plan.tp_reach_market, с 04.12): исходы по вердикту
+     shadow и подтяжка TP2.
 
 Результат сделки = closed_net_pnl + plan.tp1_partial.net_pnl (обе ноги).
 Издержки — так же. GROSS = NET + издержки.
@@ -221,6 +225,53 @@ def section_geometry(rows):
             print(f"  {eng:6} цель/стоп [{lo},{hi}): {f(p1)} | {f(p2)}")
 
 
+def section_tp_reach(rows):
+    print("\n## 7. TP_REACH: пропустил бы / заблокировал бы (R), тренд")
+    xs = []
+    for x in rows:
+        tr = (x.get("plan") or {}).get("tp_reach")
+        if engine(x) != "trend" or not isinstance(tr, dict) or not tr.get("evaluated"):
+            continue
+        ep = _f(lc(x).get("entry_price"))
+        stop = abs(_f(x.get("stop_price")) - ep) / ep * 100 if ep else 0
+        d1 = tp1_dist_pct(x)
+        risk = abs(_f(x.get("net_pnl_stop")))
+        if not stop or not d1 or not risk:
+            continue
+        xs.append((x, bool(tr.get("would_block")), d1 / stop >= 1.0, net(x) / risk))
+    a, _b = halves([x for x, *_ in xs])
+    ids_a = {x["id"] for x in a}
+    f = lambda p: f"n={len(p):3} {sum(p) / len(p):+.3f}R" if p else "n=  0"  # noqa: E731
+    for label, geo in (("TP1 ≥ стопа", True), ("TP1 < стопа", False)):
+        for verdict, name in ((False, "пропустил"), (True, "заблокировал")):
+            p1 = [r for x, wb, g, r in xs if g == geo and wb == verdict and x["id"] in ids_a]
+            p2 = [r for x, wb, g, r in xs if g == geo and wb == verdict and x["id"] not in ids_a]
+            print(f"  {label:12} {name:13} {f(p1)} | {f(p2)}")
+
+
+def section_tp_reach_market(rows):
+    print("\n## 8. Гейт по ходу цены: исходы по вердикту (R)")
+    xs = []
+    for x in rows:
+        v = (x.get("plan") or {}).get("tp_reach_market")
+        risk = abs(_f(x.get("net_pnl_stop")))
+        if isinstance(v, dict) and v.get("evaluated") and risk:
+            xs.append((x, bool(v.get("would_block")), net(x) / risk,
+                       bool((v.get("tp2_cap") or {}).get("applied"))))
+    if not xs:
+        print("  вердиктов ещё нет")
+        return
+    a, _b = halves([x for x, *_ in xs])
+    ids_a = {x["id"] for x in a}
+    f = lambda p: f"n={len(p):3} {sum(p) / len(p):+.3f}R" if p else "n=  0"  # noqa: E731
+    for verdict, name in ((False, "план не отрицателен"), (True, "план отрицателен")):
+        p1 = [r for x, wb, r, _ in xs if wb == verdict and x["id"] in ids_a]
+        p2 = [r for x, wb, r, _ in xs if wb == verdict and x["id"] not in ids_a]
+        print(f"  {name:20} {f(p1)} | {f(p2)}")
+    capped = [r for *_, r, c in xs if c]
+    print(f"  TP2 подтянут: {f(capped)}")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("export")
@@ -247,6 +298,8 @@ def main():
     section_band(rows, first_ids, args.band_arm, args.band_give, args.band_floor)
     section_liquidity(rows)
     section_geometry(rows)
+    section_tp_reach(rows)
+    section_tp_reach_market(rows)
 
 
 if __name__ == "__main__":

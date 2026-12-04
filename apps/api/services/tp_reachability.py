@@ -188,6 +188,17 @@ def _load_mfe(ttl_sec: float = 900.0) -> tuple[dict, dict]:
     # неё нельзя отличить настоящий промах от нашего собственного выхода.
     raw_key: dict[tuple[str, str], list[tuple[float, str]]] = {}
     raw_regime: dict[str, list[tuple[float, str]]] = {}
+    # (#tp-reach-sample-2026-12-04) Та же «актуальная история», что у ML:
+    # окно ML_TRAIN_WINDOW_DAYS и без фантомных исполнений. Раньше гейт тянул
+    # журнал целиком с июня — сделки с другими правилами выхода (другая полоса,
+    # другой стоп после TP1), то есть мерил чужую систему.
+    from datetime import datetime, timedelta, timezone
+
+    from services.ml_features import is_phantom_row
+    from services.ml_meta_labeler import _parse_ts
+
+    window_days = float(getattr(settings, "ML_TRAIN_WINDOW_DAYS", 65.0))
+    cutoff = datetime.now(timezone.utc) - timedelta(days=window_days) if window_days > 0 else None
     try:
         from services.ml_trade_logger import MLTradeLogger
 
@@ -202,13 +213,22 @@ def _load_mfe(ttl_sec: float = 900.0) -> tuple[dict, dict]:
                         row = json.loads(line)
                     except json.JSONDecodeError:
                         continue
+                    if is_phantom_row(row):
+                        continue
+                    if cutoff is not None:
+                        ts = _parse_ts(row.get("closed_at") or row.get("created_at"))
+                        if ts is not None and ts < cutoff:
+                            continue
                     lc = row.get("lifecycle") or {}
                     try:
                         mfe = float(lc.get("mfe_pct"))
                     except (TypeError, ValueError):
                         continue
-                    if mfe <= 0:
-                        continue
+                    # (#tp-reach-sample-2026-12-04) Сделка, ни разу не ушедшая в
+                    # плюс, — самый настоящий промах. Раньше она выбрасывалась
+                    # (`mfe <= 0: continue`), и частота достижения завышалась —
+                    # вопреки докстрингу, обещавшему оценку СНИЗУ.
+                    mfe = max(0.0, mfe)
                     symbol = str(row.get("symbol") or "")
                     regime = str(row.get("regime") or "")
                     reason = str(
@@ -402,3 +422,145 @@ def evaluate(*, symbol: str, regime: str, tp1_dist_pct: float | None,
         uncensored_sample=uncensored_sample,
         censored_out=censored_out,
     )
+
+
+# ── оценка по ходу цены (#market-path-2026-12-04) ───────────────────────────
+#
+# Решение гейта теперь принимается здесь. evaluate() выше остаётся как
+# диагностика по журналу MFE (пишется в план, ничего не блокирует): её частоты
+# занижены нашими же выходами, и это видно, только если держать обе оценки
+# рядом.
+#
+# Вопрос гейта: окупается ли ЭТОТ план — его TP1, замок после TP1 и TP2 — на
+# том, как рынок реально ходил после похожих входов. Траектории — из
+# services.market_path (свечи до касания исходного стопа, в R сделки), лестница
+# проигрывается та же, что ведёт signal_lifecycle.
+#
+# Блокировка — только когда ожидание плана отрицательно с уверенностью 95%
+# (верхняя односторонняя граница ev + 1.645·se < 0). Порог не подбирается:
+# это обычная граница значимости, и она говорит «не пускать то, что почти
+# наверняка теряет», а не «пускать только доказанно прибыльное» — второе на
+# выборке в десятки сделок заперло бы вход, как это делала прежняя версия.
+
+_Z95_ONE_SIDED = 1.645
+
+
+def round_trip_cost_pct(symbol: str | None) -> float:
+    """Круг издержек в % номинала — та же формула, что у защитных выходов:
+    тейкер на обе ноги + буфер проскальзывания."""
+    try:
+        from services.exit_policy import ExitPolicyService
+
+        fee, _ = ExitPolicyService()._fee_rate(symbol)
+    except Exception:  # noqa: BLE001
+        fee = float(getattr(settings, "FUTURES_TAKER_FEE", 0.0005))
+    return (float(fee) * 2 + float(getattr(settings, "SLIPPAGE_BUFFER_PCT", 0.0))) * 100.0
+
+
+def _plan_ladder(r1: float) -> tuple[float, float]:
+    frac = min(max(float(getattr(settings, "POST_TP1_LOCK_FRAC", 0.0) or 0.0), 0.0), 1.0)
+    share = (float(getattr(settings, "TP1_PARTIAL_CLOSE_SHARE", 0.5))
+             if bool(getattr(settings, "TP1_PARTIAL_ENABLED", False)) else 0.0)
+    return frac * r1, share
+
+
+def evaluate_market(db, *, regime: str, side: str, entry: float, stop: float,
+                    tp1: float, tp2: float, cost_pct: float = 0.0) -> dict:
+    """Ожидание плана в R по ходу цены после похожих входов."""
+    from services import market_path
+
+    mode = str(getattr(settings, "TP_REACH_MODE", "shadow")).lower()
+    out: dict = {"method": "market_path", "mode": mode, "evaluated": False,
+                 "would_block": False, "blocks": False}
+    try:
+        entry, stop, tp1, tp2 = float(entry), float(stop), float(tp1), float(tp2)
+    except (TypeError, ValueError):
+        out["reason"] = "bad_levels"
+        return out
+    risk = abs(entry - stop)
+    if entry <= 0 or risk <= 0:
+        out["reason"] = "bad_levels"
+        return out
+    sign = 1.0 if str(side).lower() in ("long", "buy") else -1.0
+    r1 = sign * (tp1 - entry) / risk
+    r2 = sign * (tp2 - entry) / risk
+    if r1 <= 0 or r2 <= r1:
+        out["reason"] = "no_ladder"
+        return out
+    cost_r = max(0.0, float(cost_pct)) / (risk / entry * 100.0)
+    lock_r, share = _plan_ladder(r1)
+
+    paths, source = market_path.load_paths(db, regime=regime)
+    min_sample = int(getattr(settings, "TP_REACH_MIN_SAMPLE", 30))
+    out.update({"r1": round(r1, 4), "r2": round(r2, 4), "lock_r": round(lock_r, 4),
+                "partial_share": share, "cost_r": round(cost_r, 4),
+                "path_sample": len(paths), "path_source": source})
+    if len(paths) < min_sample:
+        out["reason"] = f"path_sample_too_small:{len(paths)}<{min_sample}"
+        return out
+
+    stats = market_path.plan_stats(paths, r1=r1, r2=r2, lock_r=lock_r,
+                                   partial_share=share, cost_r=cost_r)
+    upper = stats["ev_r"] + _Z95_ONE_SIDED * stats["se_r"]
+    would_block = upper < 0
+    out.update(stats)
+    out.update({
+        "evaluated": True,
+        "ev_upper95_r": round(upper, 4),
+        "would_block": would_block,
+        "blocks": would_block and mode == "enforce",
+        "reason": "plan_negative_on_market_paths" if would_block else "plan_not_negative",
+    })
+    return out
+
+
+def cap_tp2(db, *, regime: str, side: str, entry: float, stop: float,
+            tp1: float, tp2: float, cost_pct: float = 0.0) -> dict:
+    """Подтянуть TP2 к уровню, который рынок даёт (#market-path-2026-12-04).
+
+    Динамический TP2 тренда растягивал цель до 6R по силе тренда, не сверяясь
+    с тем, доходит ли туда цена: 01–04.12 медиана TP2 6.9%, не дошла ни одна
+    сделка. Здесь TP2 выбирается из [TP1 + 0.25R, TP2 стратегии] по наибольшему
+    ожиданию лестницы на траекториях. Только ближе, никогда не дальше.
+    """
+    from services import market_path
+
+    mode = str(getattr(settings, "TP2_MARKET_CAP_MODE", "enforce")).lower()
+    engines = {e.strip().lower() for e in
+               str(getattr(settings, "TP2_MARKET_CAP_ENGINES", "trend") or "").split(",") if e.strip()}
+    out: dict = {"mode": mode, "applied": False, "tp2": tp2}
+    if mode == "off" or market_path._engine(regime) not in engines:
+        out["reason"] = "off_or_engine"
+        return out
+    try:
+        entry, stop, tp1, tp2 = float(entry), float(stop), float(tp1), float(tp2)
+    except (TypeError, ValueError):
+        out["reason"] = "bad_levels"
+        return out
+    risk = abs(entry - stop)
+    if entry <= 0 or risk <= 0:
+        out["reason"] = "bad_levels"
+        return out
+    sign = 1.0 if str(side).lower() in ("long", "buy") else -1.0
+    r1 = sign * (tp1 - entry) / risk
+    r2 = sign * (tp2 - entry) / risk
+    if r1 <= 0 or r2 <= r1:
+        out["reason"] = "no_ladder"
+        return out
+    paths, source = market_path.load_paths(db, regime=regime)
+    min_sample = int(getattr(settings, "TP_REACH_MIN_SAMPLE", 30))
+    if len(paths) < min_sample:
+        out.update({"reason": f"path_sample_too_small:{len(paths)}<{min_sample}",
+                    "path_sample": len(paths)})
+        return out
+    cost_r = max(0.0, float(cost_pct)) / (risk / entry * 100.0)
+    lock_r, share = _plan_ladder(r1)
+    best_r2, best = market_path.best_tp2(paths, r1=r1, r2_max=r2, lock_r=lock_r,
+                                         partial_share=share, cost_r=cost_r)
+    new_tp2 = entry + sign * best_r2 * risk
+    out.update({"r2_strategy": round(r2, 4), "r2_market": best_r2, "ev_r_at_market": best.get("ev_r"),
+                "path_sample": len(paths), "path_source": source,
+                "tp2_market": round(new_tp2, 10), "reason": "evaluated"})
+    if best_r2 < r2 - 1e-9 and mode == "enforce":
+        out.update({"applied": True, "tp2": new_tp2})
+    return out

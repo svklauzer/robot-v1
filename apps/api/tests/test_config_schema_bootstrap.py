@@ -28,9 +28,9 @@ def test_capital_leak_entry_gates_enforced_by_default():
 
     assert cfg.TREND_TRIGGER_MODE == "enforce"
     assert cfg.TZ_MODE == "enforce"
-    # (#tp-reach-shadow-2026-09-06) Гейт достижимости отпущен в shadow намеренно,
-    # 02.12 дефолт кода приведён к блупринту — обоснование в тесте блупринта ниже.
-    assert cfg.TP_REACH_MODE == "shadow"
+    # (#market-path-2026-12-04) Гейт достижимости решает по ходу цены после
+    # похожих входов, а не по MFE наших сделок, — обоснование в тесте блупринта.
+    assert cfg.TP_REACH_MODE == "enforce"
 
 
 def test_dynamic_sizing_uses_capital_by_default():
@@ -185,7 +185,13 @@ def test_render_blueprint_enforces_capital_leak_entry_gates():
     # Возврат в `enforce` — после разреза stop-forensics по would_block. Строка
     # остаётся утверждением, а не дырой: сменить режим без правки теста и этого
     # объяснения по-прежнему нельзя.
-    assert env["TP_REACH_MODE"] == "shadow"
+    #
+    # (#market-path-2026-12-04) Разрез сделан (scripts/leak_audit.py, раздел 7):
+    # при нормальной геометрии оценка по журналу не различала исходы. Гейт
+    # перестроен на ход цены по свечам после входа (services/market_path.py)
+    # и блокирует план, отрицательный на нём с уверенностью 95%. Журнальная
+    # оценка осталась диагностикой и ничего не блокирует.
+    assert env["TP_REACH_MODE"] == "enforce"
     # 24.08.2026: TP_REACH_MAX_RATIO снят — он и создавал безусловный замок
     # (0.6 / 1.5 = 0.4%: пара с медианой ниже блокировалась навсегда).
     assert "TP_REACH_MAX_RATIO" not in env

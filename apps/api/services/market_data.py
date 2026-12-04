@@ -146,6 +146,32 @@ class MarketDataService:
     def _mock_allowed(self) -> bool:
         return bool(getattr(settings, "ALLOW_MARKET_MOCK", False))
 
+    def ohlcv_since(self, symbol: str, timeframe: str, since_ms: int, limit: int = 300):
+        """Свечи с момента since_ms (#market-path-2026-12-04).
+
+        Обёртки клиентов отдают только последние N свечей; для хода цены после
+        входа нужен исторический отрезок — идём в ccxt-объект клиента напрямую,
+        с тем же рынком данных (своп/спот), что и остальные запросы.
+        """
+        exchange = getattr(self.client, "exchange", None)
+        if exchange is None or not hasattr(exchange, "fetch_ohlcv"):
+            return []
+        loader = getattr(self.client, "load_markets", None)
+        if callable(loader):
+            loader()
+
+        def _fetch(sym: str):
+            return exchange.fetch_ohlcv(sym, timeframe=timeframe, since=int(since_ms), limit=int(limit))
+
+        data_symbol = self._data_symbol(symbol)
+        try:
+            return _fetch(data_symbol)
+        except Exception as exc:  # noqa: BLE001
+            if data_symbol != symbol and (type(exc).__name__ == "BadSymbol"
+                                          or "does not have market symbol" in str(exc)):
+                return _fetch(symbol)
+            raise
+
     def ohlcv(self, symbol: str, timeframe: str = "5m", limit: int = 200):
         try:
             data = self._call("fetch_ohlcv", symbol, timeframe=timeframe, limit=limit)

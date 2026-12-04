@@ -296,6 +296,14 @@ async def background_robot_loop():
                                 drawdown_pct=0,
                             )
                         ml_backfill = loop.ml_trade_logger.log_unlogged_closed_signals(db)
+                        # (#market-path-2026-12-04) ход цены по свечам после входа
+                        # для гейта достижимости — несколько сделок за тик
+                        try:
+                            from services import market_path as _market_path
+
+                            _paths = _market_path.backfill(db)
+                        except Exception as _exc:  # noqa: BLE001 — не ронять цикл
+                            _paths = {"error": str(_exc)[:200]}
                         db.commit()
                         log_event(
                             logger,
@@ -306,6 +314,7 @@ async def background_robot_loop():
                             daily_loss_pct=safety.get("daily_loss_pct", 0),
                             ml_outcomes_logged=ml_backfill.get("logged", 0),
                             ml_outcomes_path=ml_backfill.get("path"),
+                            market_paths=_paths,
                         )
 
         except Exception as e:

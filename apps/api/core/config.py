@@ -10,6 +10,7 @@ _MODE_CHOICES: dict[str, frozenset[str]] = {
     "TREND_TRIGGER_MODE": frozenset({"shadow", "enforce"}),
     "TP_REACH_MODE": frozenset({"shadow", "enforce"}),
     "MOMENTUM_GATE_MODE": frozenset({"off", "shadow", "enforce"}),
+    "TP2_MARKET_CAP_MODE": frozenset({"off", "shadow", "enforce"}),
     "TARGET_GEOMETRY_GATE_MODE": frozenset({"off", "shadow", "enforce"}),
     "ML_MODE": frozenset({"off", "shadow", "advisory", "full_auto"}),
 }
@@ -390,7 +391,22 @@ class Settings(BaseSettings):
     # выборку — на трёх точках частота это не частота.
     TP_REACH_MIN_UNCENSORED_SAMPLE: int = 12
 
-    TP_REACH_MODE: str = "shadow"
+    # (#tp-reach-verdict-2026-12-04) Прежняя оценка — по журналу MFE наших сделок
+    # (plan.tp_reach.would_block, 03.08–04.12, 532 сделки). С 04.12 она только
+    # диагностика и ничего не блокирует:
+    #   тренд целиком      пропустил +0.167R / +0.070R, заблокировал −0.119R / −0.148R
+    #   тренд, TP1 ≥ стопа пропустил +0.146R / +0.074R, заблокировал +0.133R / +0.089R
+    # Различение шло только от сделок с целью ближе стопа (широкий стоп → далёкий
+    # TP2 от R), а их теперь режет TARGET_GEOMETRY_*. На нормальной геометрии
+    # enforce убрал бы ~половину прибыльных сделок. В декабре блокировал бы 100%:
+    # динамический TP2 тренда до 6R (медиана 6.9%) не достигается никогда.
+    # Перепроверка: scripts/leak_audit.py, раздел 7.
+    # (#market-path-2026-12-04) Решение гейта — по ходу цены после похожих
+    # входов (services/market_path.py: свечи до касания исходного стопа, в R),
+    # а не по MFE наших сделок. Блок — когда ожидание лестницы плана
+    # отрицательно с уверенностью 95%. Траекторий меньше TP_REACH_MIN_SAMPLE —
+    # пропускаем (fail-open), пока дособирается выборка.
+    TP_REACH_MODE: str = "enforce"
     # Запас к порогу частоты. 1.0 — порог ровно 1/(1+RR), без запаса.
     #
     # Порога «во сколько раз TP1 может превышать медианный ход» больше НЕТ, и
@@ -408,7 +424,17 @@ class Settings(BaseSettings):
     TP_REACH_EV_MARGIN: float = 1.0
     # Частота по трём сделкам — не частота. Ниже этого выборка не используется,
     # гейт пропускает (fail-open).
-    TP_REACH_MIN_SAMPLE: int = 15
+    # (#market-path-2026-12-04) 15 -> 30: ожидание лестницы при разбросе ~1R на
+    # 30 траекториях имеет ошибку ~0.18R; на 15 — ~0.26R, граница 95% теряет смысл.
+    TP_REACH_MIN_SAMPLE: int = 30
+    TP_REACH_PATH_ENABLED: bool = True
+    # 99% сделок закрываются за 45 ч (выгрузка 12.06–04.12, медиана 1.8 ч)
+    TP_REACH_PATH_HORIZON_HOURS: float = 48.0
+    TP_REACH_PATH_BACKFILL_PER_TICK: int = 3
+    # TP2 — не дальше уровня, который рынок даёт (только подтягивает цель).
+    # Тренд: динамический TP2 до 6R, 01–04.12 медиана 6.9% — не дошла ни одна.
+    TP2_MARKET_CAP_MODE: str = "enforce"
+    TP2_MARKET_CAP_ENGINES: str = "trend"
 
     # ── Трендовый движок по ТЗ (#tz-trend-engine-2026-08-03) ─────────────────
     # Сравнение с текущим движком показало один структурный пробел, который

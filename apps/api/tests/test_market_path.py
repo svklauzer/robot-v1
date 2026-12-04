@@ -1,0 +1,275 @@
+"""Ход цены после входа и лестница плана на нём (#market-path-2026-12-04)."""
+from __future__ import annotations
+
+import pytest
+
+from core.config import settings
+from services import market_path as mp
+from services import tp_reachability as tr
+
+
+def _c(h, l, c):
+    return [0, 0, h, l, c, 0]
+
+
+# ── траектория ──────────────────────────────────────────────────────────────
+
+def test_path_is_in_r_and_stops_at_the_stop():
+    # лонг 100, стоп 98 (R = 2): 101 → +0.5R; 97.9 → касание стопа
+    bars = mp.build_path(side="long", entry=100, stop=98,
+                         candles=[_c(101, 99.5, 100.5), _c(102, 97.9, 98.5), _c(110, 100, 105)])
+    assert bars == [[0.5, -0.25, 0.25], [1.0, -1.05, -0.75]]
+
+
+def test_short_path_mirrors():
+    bars = mp.build_path(side="short", entry=100, stop=101,
+                         candles=[_c(100.5, 98, 99)])
+    assert bars == [[2.0, -0.5, 1.0]]
+
+
+# ── лестница: TP1 → замок → TP2 ─────────────────────────────────────────────
+
+def test_stop_before_tp1_is_minus_one_r():
+    assert mp.simulate([[0.5, -0.2, 0], [0.6, -1.0, -1]], r1=1, r2=2, lock_r=1) == -1.0
+
+
+def test_stop_and_tp1_in_one_bar_counts_the_stop():
+    assert mp.simulate([[1.2, -1.1, 0]], r1=1, r2=2, lock_r=1) == -1.0
+
+
+def test_tp1_then_runner_to_tp2():
+    assert mp.simulate([[1.1, -0.1, 1], [2.1, 1.2, 2]], r1=1, r2=2, lock_r=1) == 2.0
+
+
+def test_tp1_then_pullback_exits_at_the_lock():
+    """С POST_TP1_LOCK_FRAC=1.0 откат к TP1 закрывает раннер на TP1 — это НЕ
+    промах цели, как считал журнал MFE, а +1R."""
+    assert mp.simulate([[1.1, -0.1, 1], [1.5, 0.9, 1]], r1=1, r2=2, lock_r=1) == 1.0
+
+
+def test_partial_share_and_costs():
+    r = mp.simulate([[1.1, -0.1, 1], [1.5, 0.0, 0.2]], r1=1, r2=2, lock_r=0.0,
+                    partial_share=0.4, cost_r=0.1)
+    assert r == pytest.approx(0.4 * 1 + 0.6 * 0.0 - 0.1)
+
+
+def test_horizon_without_stop_or_tp1_exits_at_close():
+    assert mp.simulate([[0.4, -0.3, 0.2]], r1=1, r2=2, lock_r=1) == pytest.approx(0.2)
+
+
+# ── выбор TP2 и знак плана ──────────────────────────────────────────────────
+
+def _paths_reach(top_r: float, n: int) -> list:
+    # дошли до TP1 (1R), развернулись на top_r и откатились к замку
+    return [[[1.05, -0.1, 1.0], [top_r, 1.1, top_r - 0.1], [top_r, 0.5, 0.6]] for _ in range(n)]
+
+
+def test_best_tp2_is_where_the_market_actually_turns():
+    paths = _paths_reach(2.6, 40)
+    r2, stats = mp.best_tp2(paths, r1=1.0, r2_max=6.0, lock_r=1.0)
+    assert r2 == pytest.approx(2.5) and stats["ev_r"] == pytest.approx(2.5)
+
+
+def test_best_tp2_never_moves_the_target_further():
+    paths = _paths_reach(5.0, 40)
+    r2, _ = mp.best_tp2(paths, r1=1.0, r2_max=3.0, lock_r=1.0)
+    assert r2 == 3.0
+
+
+def _with_paths(monkeypatch, paths, *, mode="enforce"):
+    monkeypatch.setattr(settings, "TP_REACH_MODE", mode, raising=False)
+    monkeypatch.setattr(settings, "TP2_MARKET_CAP_MODE", "enforce", raising=False)
+    monkeypatch.setattr(settings, "TP2_MARKET_CAP_ENGINES", "trend", raising=False)
+    monkeypatch.setattr(settings, "TP_REACH_MIN_SAMPLE", 30, raising=False)
+    monkeypatch.setattr(settings, "POST_TP1_LOCK_FRAC", 1.0, raising=False)
+    monkeypatch.setattr(settings, "TP1_PARTIAL_ENABLED", False, raising=False)
+    monkeypatch.setattr(mp, "load_paths", lambda db, regime: (paths, "regime"))
+
+
+def test_gate_blocks_a_plan_the_market_never_pays(monkeypatch):
+    losers = [[[0.3, -0.2, 0.1], [0.4, -1.1, -1.0]] for _ in range(40)]
+    _with_paths(monkeypatch, losers)
+    v = tr.evaluate_market(None, regime="trend_up_candidate", side="long",
+                           entry=100, stop=98, tp1=102, tp2=106, cost_pct=0.12)
+    assert v["evaluated"] and v["ev_r"] < 0 and v["blocks"] is True
+
+
+def test_gate_passes_when_tp1_then_lock_pays(monkeypatch):
+    """Ни одна траектория не дошла до TP2 — прежний гейт блокировал бы (0%),
+    а план платит через TP1 и замок."""
+    paths = _paths_reach(1.5, 25) + [[[0.3, -1.1, -1.0]] for _ in range(15)]
+    _with_paths(monkeypatch, paths)
+    v = tr.evaluate_market(None, regime="trend_up_candidate", side="long",
+                           entry=100, stop=98, tp1=102, tp2=112, cost_pct=0.12)
+    assert v["p_tp2_before_stop"] == 0.0 and v["ev_r"] > 0 and v["blocks"] is False
+
+
+def test_gate_is_fail_open_on_a_small_sample(monkeypatch):
+    _with_paths(monkeypatch, [[[0.1, -1.2, -1]]] * 10)
+    v = tr.evaluate_market(None, regime="trend_up_candidate", side="long",
+                           entry=100, stop=98, tp1=102, tp2=106)
+    assert v["evaluated"] is False and v["blocks"] is False
+
+
+def test_shadow_records_but_does_not_block(monkeypatch):
+    losers = [[[0.3, -0.2, 0.1], [0.4, -1.1, -1.0]] for _ in range(40)]
+    _with_paths(monkeypatch, losers, mode="shadow")
+    v = tr.evaluate_market(None, regime="trend_up_candidate", side="long",
+                           entry=100, stop=98, tp1=102, tp2=106)
+    assert v["would_block"] is True and v["blocks"] is False
+
+
+def test_cap_pulls_trend_tp2_to_the_turning_point(monkeypatch):
+    _with_paths(monkeypatch, _paths_reach(2.6, 40))
+    cap = tr.cap_tp2(None, regime="trend_down_candidate", side="short",
+                     entry=100, stop=102, tp1=98, tp2=88)   # 6R
+    assert cap["applied"] and cap["r2_market"] == pytest.approx(2.5)
+    assert cap["tp2"] == pytest.approx(95.0)
+
+
+def test_cap_leaves_crt_edge_alone(monkeypatch):
+    _with_paths(monkeypatch, _paths_reach(2.6, 40))
+    cap = tr.cap_tp2(None, regime="crt", side="long", entry=100, stop=98, tp1=101, tp2=106)
+    assert cap["applied"] is False
+
+
+# ── исходный стоп и встраивание ─────────────────────────────────────────────
+
+class _Sig:
+    def __init__(self, plan, side="long", stop=101.0, reason="post_tp1_lock_stop"):
+        self.plan_json, self.side, self.stop_price, self.closed_reason = plan, side, stop, reason
+
+
+def test_initial_stop_survives_the_post_tp1_lock():
+    plan = {"lifecycle": {"entry_price": 100.0}, "ml": {"features": {"stop_distance_pct": 2.0}}}
+    assert mp.initial_stop(_Sig(plan)) == pytest.approx(98.0)
+    assert mp.initial_stop(_Sig({**plan, "initial_stop": 97.5})) == 97.5
+    assert mp.initial_stop(_Sig({"lifecycle": {"entry_price": 100.0}})) is None
+
+
+def test_the_loop_decides_by_market_paths_and_records_the_initial_stop():
+    import inspect
+    from workers.robot_loop import RobotLoop
+
+    src = inspect.getsource(RobotLoop)
+    assert "tp_reachability.evaluate_market(" in src
+    assert "tp_reachability.cap_tp2(" in src
+    assert '"initial_stop": stop' in src
+    assert 'decision="tp2_reached_too_rarely"' not in src
+
+
+def test_backfill_runs_in_the_main_loop():
+    from pathlib import Path
+
+    main = (Path(__file__).resolve().parents[1] / "main.py").read_text(encoding="utf-8")
+    assert "_market_path.backfill(db)" in main
+
+
+class _Market:
+    def __init__(self, candles):
+        self.candles = candles
+        self.calls = 0
+
+    def ohlcv_since(self, symbol, tf, since, limit):
+        self.calls += 1
+        return [c for c in self.candles if c[0] >= since][:limit]
+
+
+class _Closed:
+    symbol, side, exchange, closed_reason, stop_price, opened_at = "BTC/USDT", "long", "okx", "stop_loss", 98.0, None
+
+    def __init__(self, fill_iso):
+        self.plan_json = {"lifecycle": {"entry_price": 100.0, "first_seen_at": fill_iso}}
+
+
+def test_collect_starts_after_the_fill_and_stops_at_the_stop():
+    from datetime import datetime, timedelta, timezone
+
+    fill = datetime.now(timezone.utc) - timedelta(hours=60)
+    start = (int(fill.timestamp() * 1000) // mp.BAR_MS + 1) * mp.BAR_MS
+    candles = [[start - mp.BAR_MS, 0, 150, 50, 100, 0]]  # свеча входа — не берётся
+    candles += [[start + i * mp.BAR_MS, 0, 101, 99.5, 100.5, 0] for i in range(5)]
+    candles += [[start + 5 * mp.BAR_MS, 0, 100.2, 97.5, 98, 0]]
+    candles += [[start + 6 * mp.BAR_MS, 0, 120, 100, 110, 0]]
+    path = mp.collect(_Closed(fill.isoformat()), market=_Market(candles))
+    assert path["complete"] and path["stopped"]
+    assert len(path["bars"]) == 6 and path["bars"][0] == [0.5, -0.25, 0.25]
+
+
+def test_collect_waits_until_the_horizon_has_passed():
+    from datetime import datetime, timedelta, timezone
+
+    fill = datetime.now(timezone.utc) - timedelta(hours=2)
+    start = (int(fill.timestamp() * 1000) // mp.BAR_MS + 1) * mp.BAR_MS
+    candles = [[start + i * mp.BAR_MS, 0, 101, 99.5, 100.5, 0] for i in range(10)]
+    assert mp.collect(_Closed(fill.isoformat()), market=_Market(candles)) is None
+
+
+def test_exchange_without_history_is_not_hammered():
+    from datetime import datetime, timedelta, timezone
+
+    fill = datetime.now(timezone.utc) - timedelta(hours=60)
+    path = mp.collect(_Closed(fill.isoformat()), market=_Market([]))
+    assert path["complete"] is False and path["error"] == "no_candles"
+
+
+# ── дособор в БД и выборка из неё ───────────────────────────────────────────
+
+@pytest.fixture
+def db():
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    from core.db import Base
+    from models.bot import Bot
+    from models.signal import Signal
+    from models.user import User
+
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(bind=engine, tables=[User.__table__, Bot.__table__, Signal.__table__])
+    session = sessionmaker(bind=engine)()
+    user = User(email="o@e.com", password_hash="h")
+    session.add(user); session.flush()
+    bot = Bot(user_id=user.id, name="Main", status="running", mode="paper", config_json={})
+    session.add(bot); session.flush()
+    session.bot_id = bot.id
+    mp._CACHE["ts"] = 0.0
+    yield session
+    session.close()
+    mp._CACHE["ts"] = 0.0
+
+
+def _closed(db, regime="trend_up_candidate", days_ago=1.0):
+    from datetime import datetime, timedelta, timezone
+    from models.signal import Signal
+
+    s = Signal(bot_id=db.bot_id, symbol="X/USDT", side="long", status="closed",
+               entry_zone_json={"from": 100, "to": 100}, stop_price=98.0,
+               tp_json={"tp1": 102, "tp2": 104}, confidence=70, rationale="t",
+               closed_at=datetime.now(timezone.utc) - timedelta(days=days_ago),
+               closed_reason="stop_loss",
+               plan_json={"regime": regime, "lifecycle": {"entry_price": 100.0}})
+    db.add(s); db.flush()
+    return s
+
+
+def test_backfill_stores_paths_and_the_gate_reads_them(db, monkeypatch):
+    monkeypatch.setattr(settings, "ML_TRAIN_WINDOW_DAYS", 65.0, raising=False)
+    monkeypatch.setattr(settings, "TP_REACH_MIN_SAMPLE", 2, raising=False)
+    sigs = [_closed(db) for _ in range(3)] + [_closed(db, days_ago=100)]
+    monkeypatch.setattr(mp, "collect", lambda s, market=None: {
+        "v": mp.PATH_VERSION, "complete": True, "bars": [[1.2, -0.1, 1.0], [1.3, 0.9, 1.0]]})
+    out = mp.backfill(db, limit=10)
+    assert out["collected"] == 3                      # старая — вне окна
+    assert sigs[-1].plan_json.get("market_path") is None
+    paths, source = mp.load_paths(db, regime="trend_up_candidate")
+    assert len(paths) == 3 and source == "regime"
+
+
+def test_backfill_gives_up_after_three_empty_attempts(db, monkeypatch):
+    s = _closed(db)
+    monkeypatch.setattr(mp, "collect", lambda s, market=None: {
+        "v": mp.PATH_VERSION, "complete": False, "error": "no_candles"})
+    for _ in range(5):
+        mp.backfill(db, limit=10)
+    assert s.plan_json["market_path"]["attempts"] == 3

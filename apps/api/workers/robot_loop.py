@@ -503,6 +503,21 @@ class RobotLoop:
                 tp1 = float(self._round_price(symbol, tp1))
                 tp2 = float(self._round_price(symbol, tp2))
 
+            # (#market-path-2026-12-04) TP2 — не дальше уровня, который рынок
+            # даёт: выбирается по ходу цены после похожих входов (свечи до
+            # касания стопа). Только подтягивает цель стратегии, не отодвигает.
+            _cost_pct = tp_reachability.round_trip_cost_pct(symbol)
+            _tp2_cap = {}
+            try:
+                _tp2_cap = tp_reachability.cap_tp2(
+                    db, regime=str(result.regime or ""), side=result.action,
+                    entry=entry_price, stop=stop, tp1=tp1, tp2=tp2, cost_pct=_cost_pct,
+                )
+                if _tp2_cap.get("applied"):
+                    tp2 = float(self._round_price(symbol, float(_tp2_cap["tp2"])))
+            except Exception as exc:  # noqa: BLE001 — нет траекторий/БД: цель стратегии
+                _tp2_cap = {"error": str(exc)[:200]}
+
             # (#target-geometry-2026-12-04) Первая структурная цель обязана
             # оплачивать риск: сделки с целью ближе стопа теряют −0.24..−0.71R
             # в обеих половинах замера. См. services/target_geometry.py.
@@ -788,6 +803,34 @@ class RobotLoop:
             # Проверяем TP2, а не TP1: раньше проверяли точку частичной фиксации,
             # а решение принимается по плечу TP2. Дистанции считаем от того же
             # entry_price, от которого план считал RR.
+            # (#market-path-2026-12-04) Решение — по ходу цены после похожих
+            # входов: окупается ли лестница ЭТОГО плана. Оценка по журналу MFE
+            # ниже остаётся диагностикой (tp_reach) и ничего не блокирует: её
+            # частоты занижены нашими же выходами.
+            try:
+                _tp_reach_market = tp_reachability.evaluate_market(
+                    db, regime=str(getattr(result, "regime", "") or ""), side=result.action,
+                    entry=entry_price, stop=stop, tp1=tp1, tp2=tp2, cost_pct=_cost_pct,
+                )
+            except Exception as exc:  # noqa: BLE001 — fail-open
+                _tp_reach_market = {"method": "market_path", "evaluated": False,
+                                    "blocks": False, "error": str(exc)[:200]}
+            _tp_reach_market["tp2_cap"] = _tp2_cap
+            if _tp_reach_market.get("blocks"):
+                self.decisions.record(
+                    db,
+                    symbol=symbol,
+                    status="blocked",
+                    decision="plan_negative_on_market_paths",
+                    action=result.action,
+                    regime=str(getattr(result, "regime", "") or ""),
+                    radar_state=getattr(result, "radar_state", None),
+                    confidence_hint=getattr(result, "confidence_hint", None),
+                    payload=_tp_reach_market,
+                )
+                db.flush()
+                continue
+
             _tp1_dist_pct = self._dist_pct(entry_price, tp1)
             _tp2_dist_pct = self._dist_pct(entry_price, tp2)
             _tp_reach = tp_reachability.evaluate(
@@ -797,26 +840,6 @@ class RobotLoop:
                 tp2_dist_pct=_tp2_dist_pct,
                 net_rr_tp2=getattr(plan, "net_rr_tp2", None),
             )
-            if not _tp_reach.allowed:
-                # (#tp2-dynamic-audit-2026-08-31) tp_reach.as_dict() пишет только
-                # дистанцию/hit-rate, а не откуда взялась сама дистанция. Без
-                # этого нельзя отличить "динамика раздула TP2 за пределы
-                # исторически достижимого" от "цель и так была недостижима" —
-                # прокидываем tp2_dynamic из setup_quality, если он там есть.
-                _tp2_dyn = (result.setup_quality or {}).get("tp2_dynamic") if result.setup_quality else None
-                self.decisions.record(
-                    db,
-                    symbol=symbol,
-                    status="blocked",
-                    decision="tp2_reached_too_rarely",
-                    action=result.action,
-                    regime=str(getattr(result, "regime", "") or ""),
-                    radar_state=getattr(result, "radar_state", None),
-                    confidence_hint=getattr(result, "confidence_hint", None),
-                    payload={**_tp_reach.as_dict(), "tp2_dynamic": _tp2_dyn},
-                )
-                db.flush()
-                continue
 
             # (#momentum-late-2026-09-12) Импульс 15m уже смотрит по тренду —
             # ход случился. В shadow только вердикт в план, в enforce вход не
@@ -1548,6 +1571,10 @@ class RobotLoop:
                     # ходе инструмента. У скальпа цель стоит на 0.8% при медианном
                     # ходе 0.391% — RR считается от геометрии, которой нет.
                     "tp_reach": _tp_reach.as_dict(),
+                    "tp_reach_market": _tp_reach_market,
+                    # исходный стоп: после TP1 stop_price перезаписывается замком,
+                    # а траектория по свечам меряется в R исходного стопа
+                    "initial_stop": stop,
                     # (#momentum-late-2026-09-12) Вердикт гейта импульса — и в тени.
                     "momentum_gate": _momentum,
                     # (#expectancy-2026-07-27) ПРИЧИНА ВХОДА. Раньше не писалась

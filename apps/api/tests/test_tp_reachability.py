@@ -212,12 +212,34 @@ def test_shadow_mode_blocks_nothing_but_measures(monkeypatch, tmp_path):
 
 
 def test_negative_and_zero_mfe_ignored(monkeypatch, tmp_path):
-    """Сделка без хода в свою сторону не говорит ничего о достижимости цели."""
-    _seed(monkeypatch, tmp_path, _rows(40, 2.5) + _rows(20, 0.0))
+    """(#tp-reach-sample-2026-12-04) Прежняя формулировка — «сделка без хода в
+    свою сторону не говорит ничего о достижимости цели» — неверна: такая сделка
+    получила шанс и цели не достигла, это настоящий промах. Её исключение
+    завышало частоту. Ничего не говорят только фантомные исполнения — их
+    гейт теперь отбрасывает отдельно, тем же правилом, что ML."""
+    _seed(monkeypatch, tmp_path, _rows(40, 2.5) + _rows(20, 0.0) + _rows(5, -0.4))
 
     out = tr.evaluate(symbol="SOL/USDT", regime="trend_up_candidate",
                       tp1_dist_pct=0.9, tp2_dist_pct=2.0, net_rr_tp2=2.9)
-    assert out.sample == 40
+    assert out.sample == 65
+    assert out.tp2_hit_rate == pytest.approx(40 / 65, abs=1e-3)
+
+
+def test_phantoms_and_stale_history_are_not_the_sample(monkeypatch, tmp_path):
+    """Окно — то же, что у ML (ML_TRAIN_WINDOW_DAYS); фантомы — вне выборки."""
+    from datetime import datetime, timedelta, timezone
+
+    monkeypatch.setattr(tr.settings, "ML_TRAIN_WINDOW_DAYS", 65.0)
+    now = datetime.now(timezone.utc)
+    fresh = [{**r, "closed_at": now.isoformat()} for r in _rows(20, 2.5)]
+    stale = [{**r, "closed_at": (now - timedelta(days=120)).isoformat()} for r in _rows(30, 0.1)]
+    # фантом: книжный результат лучше, чем цена вообще дала
+    phantom = [{**r, "result_pct": 3.0, "closed_at": now.isoformat()} for r in _rows(10, 0.2)]
+    _seed(monkeypatch, tmp_path, fresh + stale + phantom)
+
+    out = tr.evaluate(symbol="SOL/USDT", regime="trend_up_candidate",
+                      tp1_dist_pct=0.9, tp2_dist_pct=2.0, net_rr_tp2=2.9)
+    assert out.sample == 20 and out.tp2_hit_rate == pytest.approx(1.0)
 
 
 def test_shadow_still_records_its_own_verdict(monkeypatch, tmp_path):

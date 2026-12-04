@@ -85,6 +85,8 @@ const IMPORTANT_DECISIONS = [
   // (#target-geometry-2026-12-04) первая цель ближе стопа — сделка не берётся
   "target_below_stop",
   "target_below_stop_shadow",
+  // (#market-path-2026-12-04) план отрицателен на ходе цены после похожих входов
+  "plan_negative_on_market_paths",
   "symbol_policy_confidence_too_low",
   "symbol_policy_rr_tp1_too_low",
   "symbol_policy_rr_tp2_too_low",
@@ -1089,6 +1091,7 @@ function decisionLabel(code: string | null | undefined) {
     momentum_aligned_late_entry: "Импульс уже по тренду — поздний вход",
     target_below_stop: "Цель ближе стопа — сделка не оплачивает риск",
     target_below_stop_shadow: "Цель ближе стопа (тень)",
+    plan_negative_on_market_paths: "План в минусе на реальном ходе цены после похожих входов",
     net_rr_blended_too_low: "RR (смешанный) ниже минимума",
     // ExposureGuard: однонаправленные позиции — одна ставка с плечом.
     cluster_direction_cap: "Лимит одного направления у движка",
