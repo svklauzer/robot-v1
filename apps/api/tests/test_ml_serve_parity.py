@@ -1,5 +1,5 @@
 """Признаки живого кандидата должны совпадать с признаками строки обучения."""
-from services.ml_features import row_to_features
+from services.ml_features import features_dict, row_to_features
 
 
 def _train_row():
@@ -15,9 +15,11 @@ def test_candidate_with_rationale_matches_training_row():
     cand["rationale"] = "intelligence_crt_sweep_confirmed"
     cand["trade_mode"] = "trend"
     assert row_to_features(cand) == row_to_features(train)
-    assert row_to_features(train)[-1] == 1.0                # is_crt
+    # (#ml-v7-2026-11-24) is_crt вне вектора, но признак считается одинаково
+    assert features_dict(cand)["is_crt"] == features_dict(train)["is_crt"] == 1.0
 
 
 def test_candidate_without_rationale_loses_scalp_and_crt():
     cand = {k: v for k, v in _train_row().items() if k not in ("rationale", "trade_mode")}
-    assert row_to_features(cand)[-2:] == [0.0, 0.0]          # то, что было до правки
+    fd = features_dict(cand)
+    assert (fd["is_scalp"], fd["is_crt"]) == (0.0, 0.0)     # то, что было до правки

@@ -10,6 +10,7 @@ _MODE_CHOICES: dict[str, frozenset[str]] = {
     "TREND_TRIGGER_MODE": frozenset({"shadow", "enforce"}),
     "TP_REACH_MODE": frozenset({"shadow", "enforce"}),
     "MOMENTUM_GATE_MODE": frozenset({"off", "shadow", "enforce"}),
+    "TARGET_GEOMETRY_GATE_MODE": frozenset({"off", "shadow", "enforce"}),
     "ML_MODE": frozenset({"off", "shadow", "advisory", "full_auto"}),
 }
 
@@ -461,6 +462,19 @@ class Settings(BaseSettings):
     # ДО KAMA: она мала, когда цена прижата к линии (хороший вход по ТЗ —
     # откат к KAMA), и велика при растянутой цене (плохой вход получит меньший
     # размер). Ордер при этом не выставляется — только расчёт размера.
+    # (#crt-own-exit-2026-12-04) Чьи сделки ведут трендовые приборы ТЗ (KAMA/ADX).
+    # CRT — возврат в диапазон после свипа, слом KAMA для него не сигнал: он
+    # уходит на общую лестницу (замок, полоса, ride), аварийный стоп
+    # TZ_HARD_STOP_LOSS_PCT за ним сохраняется. Reversal остаётся: это начало
+    # тренда, и на этих приборах он единственный стабильно в плюсе.
+    TZ_EXIT_ENGINES: str = "trend,reversal"
+    # (#target-geometry-2026-12-04) Первая структурная цель не ближе стопа (1R):
+    # у тренда TP1, у CRT — край диапазона (TP2 в режиме "range"). Сделки с
+    # целью ближе стопа: тренд −0.24..−0.71R, CRT −0.59/−0.68R в обеих половинах.
+    # off | shadow | enforce. См. services/target_geometry.py.
+    TARGET_GEOMETRY_GATE_MODE: str = "enforce"
+    TARGET_GEOMETRY_GATE_ENGINES: str = "trend,crt"
+    TARGET_GEOMETRY_MIN_R: float = 1.0
     TZ_TREND_EXIT_ONLY: bool = True
     # УВЕЛИЧЕНО с 0.15 до 0.50: телеметрия показала churn у KAMA (сделки #362/#363
     # закрывались через 10-11 сек после входа). Буфер должен быть >= среднему шуму
@@ -496,6 +510,15 @@ class Settings(BaseSettings):
     ATR_PROTECT_START_MULT: float = 1.5
     ATR_TRAIL_START_MULT: float = 2.2
     ATR_CAPTURE_START_MULT: float = 2.0
+    # (#one-key-one-meaning-2026-12-04) Ключи ATR_* выше — множители порогов ДО
+    # TP1 (_dynamic_thresholds). После TP1 те же имена читались в другом смысле:
+    # ATR_TRAIL_START_MULT — как ширина люфта трейла раннера, а
+    # ATR_FAILED_SETUP_SOFT_MULT — как отступ стопа остатка от TP1 в
+    # signal_lifecycle. Правка порога failed_setup молча двигала стоп после TP1.
+    # У ступеней после TP1 теперь свои ключи; значения — те, что действовали.
+    POST_TP1_ATR_TRAIL_ARM_MULT: float = 1.5      # трейл раннера взводится за TP1 + 1.5 ATR
+    POST_TP1_ATR_TRAIL_BUFFER_MULT: float = 2.2   # люфт трейла от пика, ATR
+    POST_TP1_ELASTIC_STOP_ATR_MULT: float = 1.2   # стоп остатка = TP1 − 1.2 ATR (не хуже безубытка)
     # Предохранитель от разрыва цены, когда цикл сопровождения не отработал.
     # Этого в ТЗ НЕТ — моё добавление, и оно должно быть видно отдельно.
     # 0 = выключить полностью.
@@ -573,7 +596,12 @@ class Settings(BaseSettings):
     # Размер позднего входа. Вход в верхней части движения статистически хуже
     # раннего, но не безнадёжен — правильная реакция это меньший размер, а не
     # бинарный запрет. Раньше выбора между «полный размер» и «ничего» не было.
-    RSI_LATE_ENTRY_RISK_MULTIPLIER: float = 0.55
+    # (#late-entry-full-size-2026-12-04) 0.55 -> 1.0. Замер 31.07–04.12 в единицах
+    # риска (R = net / плановый убыток стопа): поздние входы −0.041R / −0.068R по
+    # половинам (n=34) против −0.089R / −0.103R у полноразмерных (n=753) — они НЕ
+    # хуже. Урезание размера срезало прибыль с нормальных сделок. Зона поздних
+    # входов по-прежнему пишется в план (setup_quality.comment) для замеров.
+    RSI_LATE_ENTRY_RISK_MULTIPLIER: float = 1.0
     # Веса признаков силы тренда (в сумме 1.0).
     RSI_DYN_FAN_WEIGHT: float = 0.45      # веер EMA20−EMA50 в единицах ATR
     RSI_DYN_VOLUME_WEIGHT: float = 0.30   # импульс объёма
@@ -609,6 +637,17 @@ class Settings(BaseSettings):
     # "market" сохраняет прежнее поведение; переключение меняет и отбор, и
     # результат, то есть эпоху замера.
     ENTRY_ORDER_TYPE: str = "limit"
+    # (#maker-only-scalp-2026-12-04) Режимы, которые входят ТОЛЬКО лимитом. Когда
+    # книга в порядке, зона входа отдаёт "market"; для этих режимов вместо этого
+    # встаём в лучший уровень своей стороны. Нет свежей книги — сделки нет.
+    # Сентябрь-октябрь, скальп: maker n=32 валовый +10.18, taker n=30 -10.54;
+    # издержки maker 0.091% против taker 0.139% нотионала. Ожидание скальпа
+    # меньше разницы в издержках, поэтому рыночный вход отнимает весь его edge.
+    MAKER_ONLY_ENTRY_REGIMES: str = "scalp"
+    # Лимит считается исполненным, только когда рынок прошёл СКВОЗЬ цену заявки
+    # (лонг: цена < лимита). Касание не исполняет заявку в очереди, а бумага
+    # книжила его как филл: maker-вход выглядел лучше, чем будет в live.
+    LIMIT_FILL_REQUIRE_TRADE_THROUGH: bool = True
 
     # (#funding-confirm-2026-07-27) Вход в funding-arb только по ПОДТВЕРЖДЁННОЙ
     # ставке. Раньше решение принималось по одному замеру, а закладывались на
@@ -725,6 +764,12 @@ class Settings(BaseSettings):
     # осталась в пределах дневного лимита: 5 × RISK_PER_TRADE_PCT(1.0) = 5%
     # эквити против MAX_DAILY_LOSS_PCT=6. Совпадает с ANTI_DRAIN_MAX_OPEN_POSITIONS.
     # Запас в один стоп: портфель целиком в убытке не закрывает день.
+    # (#leak-stacking-2026-12-04) Замер по выгрузке 12.06-23.10: вторая и
+    # следующие позиции в ту же сторону теряют НЕ из-за худшего входа (MFE и
+    # растянутость как у первой), а когда ошибочен сам выбор направления:
+    # ранняя позиция в минусе -> поздняя -248.76 (n=251), ранняя в плюсе ->
+    # поздняя +24.20 (n=296). Лимит числа позиций режет и прибыльные случаи;
+    # решение владельца 04.12 — не сужать, а развязывать. Значение прежнее.
     CORR_CLUSTER_PORTFOLIO_MAX_SAME_DIR: int = 2 # 24.11: 21–22.11 все шорты ушли в минус разом (−5.48 / −17.21) — портфельный потолок направления
     # Карантин после стопа — за повтор СВОЕГО сетапа. Тренд-продолжение и свип
     # CRT это разные гипотезы; запрещать проверку одной из-за провала другой
@@ -801,6 +846,16 @@ class Settings(BaseSettings):
     # ── Плечо ПО ДВИЖКУ (разный риск-профиль → разное плечо) ──────────────────
     # Жёсткий потолок: ни один движок не выставит плечо выше (предохранитель).
     LIVE_MAX_LEVERAGE: float = 10.0
+    # (#paper-vs-live-risk-2026-12-04) Потолки риска первого выхода в live.
+    # Бумага исследует с риском 1% и дневным лимитом 40%: так она не встаёт и
+    # копит данные. Те же числа на реальных деньгах — это 40% депозита за день.
+    # При ENABLE_LIVE_ORDERS=true превышение любого потолка — блокер готовности
+    # (production_blockers), а не предупреждение. Значения — из теста рампы
+    # test_render_blueprint_is_a_bounded_directional_live_ramp.
+    LIVE_RAMP_MAX_RISK_PER_TRADE_PCT: float = 0.25
+    LIVE_RAMP_MAX_DAILY_LOSS_PCT: float = 1.0
+    LIVE_RAMP_MAX_DRAWDOWN_PCT: float = 5.0
+    LIVE_RAMP_MAX_OPEN_POSITIONS: int = 2
     # FUNDING: дельта-нейтральный хедж (лонг spot + шорт swap равного размера) —
     # ценовой риск захеджирован, поэтому swap-ногу можно вести с бОльшим плечом
     # ради капиталоэффективности. НО: spot и swap в HTX — РАЗНЫЕ счета, маржа НЕ
@@ -834,6 +889,11 @@ class Settings(BaseSettings):
     EXECUTION_MARKET: str = "spot"
     SHORT_ALERT_THROTTLE_MINUTES: int = 60
 
+    # (#relax-by-notional-2026-12-04) Доля НОМИНАЛА позиции, а не маржи. Порог
+    # MIN_NET_PNL_*_USDT смягчается для мелких позиций до этой доли номинала.
+    # Раньше база была маржа = номинал / плечо: при плече 10× порог «против
+    # пыли» схлопывался вдесятеро и переставал работать. Номинал от плеча не
+    # зависит — один и тот же порог на бумаге и в live при любом плече.
     MIN_NET_PNL_RELAX_MARGIN_PCT: float = 0.01
 
     # =========================
@@ -1241,7 +1301,13 @@ class Settings(BaseSettings):
     # (TP1 = сразу край, TP2 — за диапазоном): телеметрия CRT — missed_profit
     # avg 1.12%, capture −76% — до целей доезжали редко, пик отдавали.
     # "range" = инструкция (с RR-полом CRT_MIN_RR_TP1), "extended" = старое.
-    CRT_TARGETS_MODE: str = "extended"
+    # (#crt-mid-target-2026-12-04) "extended" -> "range": TP1 на середине 4h-диапазона
+    # (с RR-полом CRT_MIN_RR_TP1), TP2 — противоположный край. В "extended" TP1
+    # стоял сразу на краю и достигался в 25% сделок (17 из 67, сен–окт; 01–04.12
+    # цели 3.3–4.7%). Реплей по траекториям 87 CRT-сделок: TP1 на середине
+    # +0.93 / +22.83 USDT к факту по половинам. 0.5 — середина диапазона по
+    # определению CRT, а не подобранное число.
+    CRT_TARGETS_MODE: str = "range"
     CRT_REQUIRE_PREMIUM_DISCOUNT: bool = True
     CRT_STOP_BUFFER_PCT: float = 0.05      # буфер за хвостом C2 (доля диапазона)
     CRT_TP2_RR: float = 2.5                # 24.11: синхрон с render; dynamic только расширяет вверх
@@ -1774,7 +1840,7 @@ class Settings(BaseSettings):
     ANTI_DRAIN_MAX_OPEN_POSITIONS: int = 6 # 24.11: 20.11 было 38 шортов за день — одна коррелированная ставка; 6 слотов на 4 движка
     ANTI_DRAIN_MAX_ACTIVE_PER_SYMBOL: int = 1
     # Limited-live допускает максимум четыре плановых стопа по 0.25% за день.
-    ANTI_DRAIN_MAX_DAILY_LOSS_PCT: float = 6.0
+    ANTI_DRAIN_MAX_DAILY_LOSS_PCT: float = 40.0  # см. MAX_DAILY_LOSS_PCT (#paper-vs-live-risk-2026-12-04)
     ANTI_DRAIN_MAX_DRAWDOWN_PCT: float = 10.0
 
     # =========================
@@ -1825,9 +1891,11 @@ class Settings(BaseSettings):
     # =========================
     # RISK MANAGEMENT
     # =========================
-    # Limited-live дневной предел: сначала собирается новая out-of-sample
-    # когорта, затем риск меняется отдельным решением.
-    MAX_DAILY_LOSS_PCT: float = 6.0
+    # (#paper-vs-live-risk-2026-12-04) Здесь — профиль БУМАЖНОГО исследования,
+    # тот же, что в render.yaml (владелец 27.11: бумага не должна вставать после
+    # нескольких стопов, иначе пропадают данные). В live он не пройдёт:
+    # production_blockers() сверяет риск с потолками LIVE_RAMP_* ниже.
+    MAX_DAILY_LOSS_PCT: float = 40.0
     # (#max-trades-per-day-2026-07-25) Общий предохранитель активности. Дневной
     # лимит УБЫТКА не ловит чурн: серия мелких «безубытков» и перезаходов не
     # пробивает −3%, но выедает депозит комиссиями (round-trip 0.15% на сделку).
@@ -2022,6 +2090,9 @@ class Settings(BaseSettings):
     # Пороги 72/28 согласованы с TREND_HTF_RSI_HARD_OVERHEAT — тот же принцип,
     # что уже закрыл ту же течь у скальпа и у трендового движка.
     GRID_HTF_EXTREME_VETO: bool = True
+    # (#grid-rsi-own-2026-12-04) 02.12 трендовое вето ужесточено до 67/33.
+    # Сетке его не переносим: на её циклах 67 режет прибыльную корзину (RSI
+    # 69.94, test_grid_htf_veto). Пороги у движков свои, это замер, а не рассинхрон.
     GRID_HTF_RSI_OVERHEAT: float = 72.0
     GRID_HTF_RSI_OVERSOLD: float = 28.0
     # (#audit-2026-08-27) КОСМЕТИЧЕСКИЙ флаг: читается только для отображения
@@ -2399,6 +2470,15 @@ class Settings(BaseSettings):
     #   дельта +4.61 на 16 сделках; знак сохраняется на всех подвыборках
     #   (без 2 крупнейших +5.13, без 2 лучших +1.55, вторая половина +3.03).
     TREND_CAPTURE_BAND_ENABLED: bool = True
+    # (#band-per-engine-2026-12-04) Полоса фиксации до TP1 — только для этих
+    # движков (ExposureGuard.engine_of_regime: trend, reversal, crt, scalp, range).
+    # Замер по траекториям, только первые позиции в направлении, половины выборки:
+    #   trend    -23.57 / -29.23 USDT (после отката 30% от MFE>=0.6 больше половины
+    #            сделок всё равно доходит до TP1: 95 против 85, +241 против -11)
+    #   reversal  -0.59 /  -0.50
+    #   crt       +1.13 /  +4.96 (TP1 у CRT достигается в 25% сделок)
+    # Пустая строка выключает полосу везде.
+    TREND_CAPTURE_BAND_ENGINES: str = "crt"
     # 0.55 → 0.40: эффективный порог = max(arm, floor/(1-give)). Пока arm стоял
     # 0.55, снижение пола ничего не меняло — связывал именно arm. Теперь порог
     # задаёт пол (0.30/0.75 = 0.40), а arm просто не мешает.
@@ -2649,6 +2729,21 @@ class Settings(BaseSettings):
             return "cross"
         return str(getattr(self, "GRID_MARGIN_MODE", "isolated")).lower()
 
+    def live_ramp_violations(self) -> list[str]:
+        """Где риск выше потолков первого выхода в live (#paper-vs-live-risk-2026-12-04)."""
+        pairs = (
+            ("RISK_PER_TRADE_PCT", float(self.RISK_PER_TRADE_PCT), float(self.LIVE_RAMP_MAX_RISK_PER_TRADE_PCT)),
+            ("MAX_DAILY_LOSS_PCT", float(self.MAX_DAILY_LOSS_PCT), float(self.LIVE_RAMP_MAX_DAILY_LOSS_PCT)),
+            ("ANTI_DRAIN_MAX_DAILY_LOSS_PCT", float(self.ANTI_DRAIN_MAX_DAILY_LOSS_PCT), float(self.LIVE_RAMP_MAX_DAILY_LOSS_PCT)),
+            ("MAX_DRAWDOWN_PCT", float(self.MAX_DRAWDOWN_PCT), float(self.LIVE_RAMP_MAX_DRAWDOWN_PCT)),
+            ("ANTI_DRAIN_MAX_OPEN_POSITIONS", float(self.ANTI_DRAIN_MAX_OPEN_POSITIONS), float(self.LIVE_RAMP_MAX_OPEN_POSITIONS)),
+        )
+        return [
+            f"{key}={value:g} above live ramp ceiling {ceiling:g} (paper research profile cannot go live)"
+            for key, value, ceiling in pairs
+            if value > ceiling
+        ]
+
     def production_blockers(self) -> list[str]:
         blockers: list[str] = []
 
@@ -2694,6 +2789,8 @@ class Settings(BaseSettings):
             blockers.append("ENABLE_LIVE_ORDERS cannot run with ROBOT_MODE=paper")
         if self.ENABLE_LIVE_ORDERS and not self.TELEGRAM_BOT_TOKEN:
             blockers.append("live orders require Telegram owner alerts")
+        if self.ENABLE_LIVE_ORDERS:
+            blockers.extend(self.live_ramp_violations())
         # (#live-notional-trap-2026-07-25) Кэп нотионала ордера ниже типового
         # размера позиции = КАЖДЫЙ ордер отклоняется в первый же день live.
         # Типовой нотионал = эквити × MAX_POSITION_MARGIN_PCT (плечо 1).

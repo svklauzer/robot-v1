@@ -123,7 +123,9 @@ def test_snapshot_carries_the_reasoning_not_just_a_flag():
     assert snap["live"] is True
     assert snap["impulse"]["kind"] == IMPULSE_ADX_TURN
     assert snap["impulse"]["age_sec"] == pytest.approx(600.0)
-    assert snap["mode"] == "shadow"
+    # (#impulse-latch-enforce-2026-12-04) режим владелец перевёл в enforce;
+    # снимок обязан показывать действующий режим, каким бы он ни был
+    assert snap["mode"] == str(settings.ENTRY_IMPULSE_LATCH_MODE).lower()
     assert snap["window_sec"] == pytest.approx(1800.0)
     # Третье значение того же порога — рядом со снимком, а не только в коде.
     # (#impulse-noise-2026-09-08) 0.5, как у анти-чопа: раньше стоял 0.0, и

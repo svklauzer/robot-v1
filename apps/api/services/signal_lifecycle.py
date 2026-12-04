@@ -768,7 +768,7 @@ class SignalLifecycleManager:
                 _be_new_stop = round(_be_entry * (1 + _be_fee), 8) if side == "long" else round(_be_entry * (1 - _be_fee), 8)
 
                 # Проверяем, включен ли режим динамического дыхания ATR
-                use_atr = bool(getattr(settings, "TZ_USE_DYNAMIC_ATR_STOPS", False))
+                use_atr = bool(settings.TZ_USE_DYNAMIC_ATR_STOPS)
                 _lifecycle_ctx = (signal.plan_json or {}).get("lifecycle") or {}
                 _tz_ctx = self._tz_context(signal, _lifecycle_ctx) if use_atr else None
                 _live_atr = float((_tz_ctx or {}).get("atr") or 0.0)
@@ -776,7 +776,8 @@ class SignalLifecycleManager:
                 if use_atr and _live_atr > 0:
                     # КРИТИЧЕСКИЙ ФИКС: Вместо удушения в безубыток, ставим стоп остатка на расстоянии ATR * 1.0 от TP1
                     # Это защищает сделку от превращения в лосс, но дает ей дышать на откатах после де-риска!
-                    _atr_buffer = _live_atr * float(getattr(settings, "ATR_FAILED_SETUP_SOFT_MULT", 1.0))
+                    # (#one-key-one-meaning-2026-12-04) свой ключ, а не множитель failed_setup
+                    _atr_buffer = _live_atr * float(settings.POST_TP1_ELASTIC_STOP_ATR_MULT)
                     if side == "long":
                         _elastic_stop = round(float(tp1) - _atr_buffer, 8)
                         # Стоп подтягивается только вверх, но не выше расчетного безубытка на первом этапе
@@ -920,6 +921,7 @@ class SignalLifecycleManager:
                 entry_price=entry_price,
                 current_price=price,
                 tp2_price=tp2,
+                tp1_price=tp1,
                 lifecycle=lifecycle,
                 symbol=signal.symbol,
                 market_type=self._market_type(signal),
@@ -1256,8 +1258,15 @@ class SignalLifecycleManager:
         target = self.limit_target_price(signal)
         if target is None:
             return self._price_in_entry_zone(price, entry_from, entry_to), float(price)
-        reached = (float(price) <= target if str(signal.side or "").lower() == "long"
-                   else float(price) >= target)
+        # (#limit-fill-honesty-2026-12-04) Касание цены заявки её не исполняет:
+        # перед нашей заявкой стоит очередь. Филл засчитываем, только когда
+        # рынок прошёл СКВОЗЬ уровень, — иначе бумага книжила maker-входы,
+        # которых live не получил бы.
+        through = bool(getattr(settings, "LIMIT_FILL_REQUIRE_TRADE_THROUGH", True))
+        if str(signal.side or "").lower() == "long":
+            reached = float(price) < target if through else float(price) <= target
+        else:
+            reached = float(price) > target if through else float(price) >= target
         return reached, target
 
     def _hit_tp(self, side: str, price: float, tp: float) -> bool:

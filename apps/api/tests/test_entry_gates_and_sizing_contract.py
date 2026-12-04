@@ -96,8 +96,12 @@ def test_shadow_score_does_not_change_position_size():
     )
 
 
-def test_full_auto_score_does_change_position_size():
-    """Обратная сторона: там, где ML дали полномочия, он обязан работать."""
+def test_full_auto_score_does_change_position_size(monkeypatch):
+    """Обратная сторона: там, где ML дали полномочия, он обязан работать.
+
+    (#ml-size-alloc-off-2026-12-04) Сайзинг по ML владелец выключил
+    (ML_SIZE_ALLOC_ENABLED=False); механизм проверяется с включённым флагом."""
+    monkeypatch.setattr(settings, "ML_SIZE_ALLOC_ENABLED", True)
     assert _sizing_multiplier_for("full_auto", 0.30) < _sizing_multiplier_for("full_auto", 0.90)
 
 

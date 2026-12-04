@@ -13,7 +13,11 @@ from core.config import settings
 from services.close_reasons import reached_tp2
 
 CVD_MIN_TRADES: int = 10
-FEATURE_VERSION: int = 7   # (#ml-prune-2026-11-24) 20 → 13 фич: train_epv 6.85 → 10.5
+FEATURE_VERSION: int = 8   # (#ml-prune-2026-11-24) 20 → 13 фич: train_epv 6.85 → 10.5
+# (#ml-hour-2026-12-04) v8: возвращён час входа (sin/cos UTC). Выгрузка 12.06–23.10:
+# 00–08 UTC валовый минус в обеих половинах (−23.6 / −19.5 USDT), 08–16 плюс
+# (+78.4 / +40.3). Это признак, а не жёсткий фильтр: решать по нему — делу модели.
+# Обучение 04.12 (v7): 258 позитивов на 13 фич; с 15 фичами events/feature 17.2.
 FEATURE_NAMES: list[str] = [
     "stop_distance_pct",
     "net_rr_tp1",
@@ -28,6 +32,8 @@ FEATURE_NAMES: list[str] = [
     "adx_delta",
     "extension_atr",
     "is_long",
+    "hour_sin",
+    "hour_cos",
 ]
 _MOM_ORD = {"bullish": 1.0, "overheated": 1.5, "neutral": 0.0, "bearish": -1.0, "oversold": -1.5}
 

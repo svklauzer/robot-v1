@@ -125,6 +125,12 @@ def _tz_setup(monkeypatch):
     monkeypatch.setattr(settings, "TZ_EXIT_ADX_PEAK_MIN", 35.0, raising=False)
     monkeypatch.setattr(settings, "TZ_EXIT_CONDITIONS", "kama,adx", raising=False)
     monkeypatch.setattr(settings, "TZ_MFE_GIVEBACK_BACKSTOP_ENABLED", True, raising=False)
+    # (#exit-tests-pinned-2026-12-04) порог бэкстопа поднят 24.10 до 1.5%;
+    # механику гейта проверяем на прежних 0.5%. ride/полоса TZ-пути (28.11)
+    # стоят за бэкстопом и здесь не участвуют.
+    monkeypatch.setattr(settings, "TZ_MFE_GIVEBACK_MIN_MFE_PCT", 0.5, raising=False)
+    monkeypatch.setattr(settings, "TREND_RIDE_ENABLED", False, raising=False)
+    monkeypatch.setattr(settings, "TREND_CAPTURE_BAND_ENABLED", False, raising=False)
 
 
 def test_breakeven_giveback_no_longer_banks_a_negative_net(monkeypatch):

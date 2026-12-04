@@ -9,6 +9,7 @@
 """
 import pytest
 
+from core.config import settings
 from services.depth_profiles import depth_gate_params, profile_for
 from services.orderbook_analyzer import DepthSignal, OrderBookAnalyzer
 
@@ -18,26 +19,27 @@ PARAMS = ("max_spread_pct", "obi_confirm", "wall_confirm", "cvd_block_ratio",
 
 
 def test_profile_mapping_matches_holding_horizon():
-    for regime in ("scalp", "range"):
-        assert profile_for(regime) == "scalp"
+    # (#depth-profile-tuple-2026-12-04) range выведен владельцем из скальперского
+    # профиля 17.10 (не душить спредом 0.08%).
+    assert profile_for("scalp") == "scalp"
     for regime in ("trend_up_candidate", "trend_down_candidate", "crt",
-                   "reversal_long_candidate"):
+                   "reversal_long_candidate", "range", None, ""):
         assert profile_for(regime) == "position"
 
 
-def test_position_profile_is_coarser_on_instant_flow():
-    """Длинный горизонт обязан быть терпимее к секундному состоянию стакана."""
+def test_position_profile_reads_its_own_keys(monkeypatch):
+    """(#depth-profile-tuple-2026-12-04) Порядок «позиция мягче скальпа» был
+    значением, а не механизмом: 02.12 владелец ужесточил позиционные вето
+    (OBI 0.80→0.45, CVD 0.70→0.25). Проверяем, что позиционный профиль берёт
+    СВОИ ключи OB_POSITION_*, а скальп — общие."""
+    monkeypatch.setattr(settings, "OB_OBI_HARD_VETO", 0.45)
+    monkeypatch.setattr(settings, "OB_POSITION_OBI_HARD_VETO", 0.81)
+    monkeypatch.setattr(settings, "OB_CVD_ENTRY_BLOCK_RATIO", 0.35)
+    monkeypatch.setattr(settings, "OB_POSITION_CVD_ENTRY_BLOCK_RATIO", 0.71)
     s = depth_gate_params("scalp")
     p = depth_gate_params("trend_down_candidate")
-
-    assert p["obi_hard_veto"] > s["obi_hard_veto"], "вето по OBI не огрублено"
-    assert p["obi_confirm"] < s["obi_confirm"]
-    assert p["cvd_block_ratio"] > s["cvd_block_ratio"], "CVD-порог не огрублён"
-    assert p["cvd_thin_min_trades"] > s["cvd_thin_min_trades"], (
-        "одна сделка не может быть выборкой для часового горизонта"
-    )
-    assert p["max_spread_pct"] >= s["max_spread_pct"]
-
+    assert (s["obi_hard_veto"], p["obi_hard_veto"]) == (0.45, 0.81)
+    assert (s["cvd_block_ratio"], p["cvd_block_ratio"]) == (0.35, 0.71)
 
 def test_every_gate_parameter_is_profiled():
     """Регресс на исходный дефект: разделён должен быть КАЖДЫЙ параметр,
@@ -68,13 +70,17 @@ def test_extreme_skew_is_still_blocked_for_position():
     assert "obi_against_short" in reason
 
 
-def test_moderate_skew_no_longer_blocks_a_trend_setup():
+def test_moderate_skew_no_longer_blocks_a_trend_setup(monkeypatch):
     """Боевой кейс ADA 27.07: setup_score 99.7, obi 0.514 — сетап с 4h-биасом
     резался секундным перекосом стакана."""
     sig = DepthSignal(fresh=True, spread_pct=0.017, mid=0.165, obi=0.5145,
                       bid_wall_share=0.568, ask_wall_share=0.608,
                       cvd=0.0, cvd_ratio=0.5531, cvd_trades=8)
 
+    # Пороги прибиты: проверяется, что трендовый сетап судится ПОЗИЦИОННЫМ
+    # профилем, а не значения, которые владелец калибрует.
+    monkeypatch.setattr(settings, "OB_POSITION_OBI_HARD_VETO", 0.80)
+    monkeypatch.setattr(settings, "OB_POSITION_CVD_ENTRY_BLOCK_RATIO", 0.70)
     scalp = depth_gate_params("scalp"); scalp.pop("profile")
     pos = depth_gate_params("trend_down_candidate"); pos.pop("profile")
 

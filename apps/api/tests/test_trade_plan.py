@@ -123,9 +123,17 @@ def test_trade_plan_rejects_low_expected_net_pnl_targets():
     old_min_tp1 = settings.MIN_NET_PNL_TP1_USDT
     old_min_tp2 = settings.MIN_NET_PNL_TP2_USDT
     old_cap = settings.MAX_POSITION_MARGIN_PCT
+    old_relax = settings.MIN_NET_PNL_RELAX_MARGIN_PCT
     try:
-        settings.MIN_NET_PNL_TP1_USDT = 5.0
-        settings.MIN_NET_PNL_TP2_USDT = 8.0
+        # (#relax-by-margin-2026-12-04) Послабление порога считается от МАРЖИ:
+        # с плечом 10× маржа в 10 раз меньше, и порог в USDT схлопывается.
+        # Здесь проверяем сам порог, без послабления.
+        settings.MIN_NET_PNL_RELAX_MARGIN_PCT = 0.0
+        # С плечом 10× позиция уже не упирается в кап маржи (нотионал 1000,
+        # а не 350), и прежние 5/8 USDT сделка проходила. Пороги взяты
+        # заведомо выше её чистой прибыли — проверяется отказ, а не числа.
+        settings.MIN_NET_PNL_TP1_USDT = 50.0
+        settings.MIN_NET_PNL_TP2_USDT = 80.0
         settings.MAX_POSITION_MARGIN_PCT = 0.35
 
         plan = builder.build_plan(
@@ -148,3 +156,4 @@ def test_trade_plan_rejects_low_expected_net_pnl_targets():
         settings.MIN_NET_PNL_TP1_USDT = old_min_tp1
         settings.MIN_NET_PNL_TP2_USDT = old_min_tp2
         settings.MAX_POSITION_MARGIN_PCT = old_cap
+        settings.MIN_NET_PNL_RELAX_MARGIN_PCT = old_relax

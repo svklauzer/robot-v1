@@ -104,7 +104,10 @@ def test_both_thresholds_are_printed_side_by_side(db):
     thresholds = build(db)["adx_rising"]["thresholds_in_use"]
 
     assert "допуск 0" in thresholds["tz_entry_shadow"]
-    assert thresholds["anti_chop_young_trend"] == pytest.approx(0.5)
+    # (#census-threshold-2026-12-04) порог анти-чопа калибруется (0.5 -> 0.3);
+    # отчёт обязан показывать действующий
+    from core.config import settings as _s
+    assert thresholds["anti_chop_young_trend"] == pytest.approx(float(_s.ANTI_CHOP_YOUNG_ADX_RISE_MIN))
 
 
 def test_missing_delta_is_skipped_not_counted_as_zero(db):

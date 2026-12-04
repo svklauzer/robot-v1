@@ -80,8 +80,13 @@ def test_health_says_which_universe_is_live():
 
 
 def test_the_owner_chosen_okx_universe_is_live_in_both_places():
-    """Решение 12.09: ядро по ликвидности + DOGE, HYPE; CHIP и PI — эксперимент."""
-    chosen = "BTC/USDT,ETH/USDT,SOL/USDT,XRP/USDT,DOGE/USDT,HYPE/USDT,LINK/USDT,LTC/USDT,CHIP/USDT,PI/USDT"
+    """Решение 12.09: ядро по ликвидности + DOGE, HYPE; CHIP и PI — эксперимент.
+
+    (#okx-universe-2026-12-04) Позже владелец вернул BCH, ZEC, ADA, DOT, AVAX и
+    20.10 решил вселенную пока не менять. Тест стережёт механизм: одно и то же
+    значение в коде и в блупринте."""
+    chosen = ("BTC/USDT,ETH/USDT,SOL/USDT,XRP/USDT,DOGE/USDT,HYPE/USDT,LINK/USDT,LTC/USDT,"
+              "CHIP/USDT,PI/USDT,BCH/USDT,ZEC/USDT,ADA/USDT,DOT/USDT,AVAX/USDT")
     blueprint = (ROOT / "render.yaml").read_text(encoding="utf-8")
     assert f"key: OKX_SYMBOLS\n        value: {chosen}" in blueprint
     assert settings.OKX_SYMBOLS == chosen

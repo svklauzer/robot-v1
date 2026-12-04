@@ -503,6 +503,30 @@ class RobotLoop:
                 tp1 = float(self._round_price(symbol, tp1))
                 tp2 = float(self._round_price(symbol, tp2))
 
+            # (#target-geometry-2026-12-04) Первая структурная цель обязана
+            # оплачивать риск: сделки с целью ближе стопа теряют −0.24..−0.71R
+            # в обеих половинах замера. См. services/target_geometry.py.
+            try:
+                from services import target_geometry as _tg
+
+                _geo = _tg.evaluate(side=result.action, entry=entry_price, stop=stop,
+                                    tp1=tp1, tp2=tp2, regime=str(result.regime or ""))
+            except Exception as exc:  # noqa: BLE001 — гейт не должен ронять цикл
+                _geo = None
+                print(f"[TARGET GEOMETRY ERROR] {symbol}: {exc}")
+            if _geo is not None and _geo.get("would_block"):
+                self.decisions.record(
+                    db, symbol=symbol,
+                    status="rejected" if _geo["blocks"] else "shadow",
+                    decision="target_below_stop" if _geo["blocks"] else "target_below_stop_shadow",
+                    action=result.action,
+                    payload={"regime": result.regime, "entry": entry_price, "stop": stop,
+                             "tp1": tp1, "tp2": tp2, "geometry": _geo},
+                )
+                if _geo["blocks"]:
+                    db.flush()
+                    continue
+
             signal_payload = {
                 "action": result.action,
                 "symbol": symbol,
@@ -1737,6 +1761,14 @@ class RobotLoop:
             except Exception:
                 entry_price = entry_mid
             stop = float(result.stop_price); tp1 = float(result.tp["tp1"]); tp2 = float(result.tp["tp2"])
+            # (#target-geometry-2026-12-04) тот же гейт, что в основном пути:
+            # иначе пред-проход делит бюджет на кандидатов, которых публикация отвергнет
+            from services import target_geometry as _tg
+
+            _geo = _tg.evaluate(side=result.action, entry=entry_price, stop=stop,
+                                tp1=tp1, tp2=tp2, regime=str(result.regime or ""))
+            if _geo is not None and _geo.get("blocks"):
+                return False
             plan = self.trade_plan_builder.build_plan(
                 symbol=symbol, side=result.action, entry_price=entry_price,
                 stop_price=stop, tp1=tp1, tp2=tp2, balance_usdt=balance_usdt, scalp=is_range,
@@ -2070,4 +2102,4 @@ class RobotLoop:
             .first()
         )
 
-        return recent is None
+        return recent is None

@@ -4,6 +4,36 @@ from services.exit_policy import ExitPolicyService
 from core.config import settings
 
 
+# (#exit-tests-pinned-2026-12-04) Тесты этого файла проверяют МЕХАНИКУ выхода и
+# писались под калибровку 03.11.2026 (последний зелёный срез). После неё
+# владелец перекалибровал пороги (замок 0.45/0.18 -> 0.95/0.65, полоса
+# 0.25/0.25 -> 0.60/0.30, ride 0.8 -> 1.2 и т.д.), и 13 тестов упали не из-за
+# кода, а из-за чисел. Пороги прибиваются здесь, прод их не видит.
+_EXIT_CALIBRATION_2026_11_03 = {
+    "BREAKEVEN_LOCK_ARM_PCT": 0.45,
+    "BREAKEVEN_LOCK_FLOOR_PCT": 0.18,
+    "TREND_CAPTURE_ARM_PCT": 0.25,
+    "TREND_CAPTURE_FLOOR_PCT": 0.30,
+    "TREND_CAPTURE_GIVEBACK_SHARE": 0.25,
+    # движок полосы выбирается отдельно (test_leak_audit_2026_12_04); здесь
+    # проверяется её механика при любом режиме, в том числе без regime
+    "TREND_CAPTURE_BAND_ENGINES": "crt,trend,reversal,unknown",
+    "TREND_RIDE_MIN_MFE_TO_PROTECT_PCT": 0.8,
+    "TREND_RIDE_TRAIL_DRAWDOWN_PCT": 0.50,
+    "TZ_EXIT_ADX_PEAK_MIN": 35.0,
+    "TZ_EXIT_KAMA_BUFFER_ATR_MULT": 2.0,
+    "TZ_HARD_STOP_LOSS_PCT": 2.5,
+    "POST_TP1_LOCK_FRAC": 0.0,
+}
+
+
+@pytest.fixture(autouse=True)
+def _exit_calibration(monkeypatch):
+    for key, value in _EXIT_CALIBRATION_2026_11_03.items():
+        monkeypatch.setattr(settings, key, value, raising=False)
+
+
+
 def test_before_tp1_failed_setup_does_not_fire_before_absolute_mfe_and_age():
     svc = ExitPolicyService()
 
@@ -154,6 +184,9 @@ def test_before_tp1_protective_breakeven_uses_v4_profit_floor():
         stop_price=98.5,
         mfe_pct=0.9,
         symbol=None,
+        # (#exit-tests-pinned-2026-12-04) пол v4 = спотовый net_safe 0.60%;
+        # с переходом на своп дефолтный рынок исполнения стал swap (0.30%)
+        market_type="spot",
     )
 
     assert decision.exit is True
@@ -479,6 +512,13 @@ def _tz_ctx_intact(**over):
 
 
 def _tz_setup(monkeypatch):
+    # (#exit-tests-pinned-2026-12-04) Бэкстоп проверяется изолированно: ride и
+    # полоса в TZ-пути появились 28.11, уже после этих тестов, и стоят за ним в
+    # очереди. net_safe ~0.60%, как в формулировках тестов (была спотовая ставка).
+    monkeypatch.setattr(settings, "TREND_RIDE_ENABLED", False, raising=False)
+    monkeypatch.setattr(settings, "TREND_CAPTURE_BAND_ENABLED", False, raising=False)
+    monkeypatch.setattr(settings, "NET_SAFE_FLOOR_SWAP_PCT", 0.60, raising=False)
+    monkeypatch.setattr(settings, "TZ_MFE_GIVEBACK_MIN_MFE_PCT", 0.5, raising=False)
     monkeypatch.setattr(settings, "TZ_TREND_EXIT_ONLY", True, raising=False)
     monkeypatch.setattr(settings, "TZ_USE_DYNAMIC_ATR_STOPS", False, raising=False)
     monkeypatch.setattr(settings, "TZ_EXIT_KAMA_BUFFER_PCT", 0.50, raising=False)

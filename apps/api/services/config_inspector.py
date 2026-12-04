@@ -79,6 +79,8 @@ _GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
                             "GRADE_", "CONFIDENCE_", "ENTRY_IMPULSE_",
                             # (#momentum-late-2026-09-12) Гейт импульса по тренду.
                             "MOMENTUM_",
+                            # (#target-geometry-2026-12-04) цель не ближе стопа
+                            "TARGET_GEOMETRY_",
                             # (#tp1-partial-off-2026-09-12) Гейт смешанной награды.
                             "MIN_NET_RR")),
     ("Стакан / ликвидность", ("OB_", "ORDERBOOK", "LIQUIDITY", "DEPTH_", "SLIPPAGE")),
@@ -99,7 +101,10 @@ _GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
     # него зависят и комиссия, и то, исполнится ли сделка вообще. В «Прочем»
     # такой рубильник читался бы как техническая переменная.
     ("Live-исполнение", ("LIVE_", "ENABLE_LIVE", "ROBOT_MODE", "TRADING_MODE", "LOOP_",
-                         "SCAN_SILENCE", "EXCHANGE_RECONCILIATION", "ENTRY_ORDER_TYPE")),
+                         "SCAN_SILENCE", "EXCHANGE_RECONCILIATION", "ENTRY_ORDER_TYPE",
+                         # (#maker-only-scalp-2026-12-04) чем входят режимы и когда
+                         # лимит считается исполненным — тоже способ исполнения.
+                         "MAKER_ONLY_ENTRY_", "LIMIT_FILL_")),
     ("Телеграм и отчёты", ("TELEGRAM_", "REPORT_", "DIGEST_", "SUBSCRIPTION_", "BILLING_", "PAYMENT_")),
     # (#memory-probe-2026-09-16) Бюджет Render: замер памяти, потолок журнала
     # egress, кеш readonly-скана дашборда.
@@ -175,6 +180,8 @@ _PINNED_PREFIXES: tuple[str, ...] = (
     # и POST_TP1_, повторённый через несколько часов: правило пополняется не
     # само, и каждый новый префикс надо заводить руками.
     "LOOP_",
+    "MAKER_ONLY_ENTRY_", "LIMIT_FILL_",  # способ исполнения входа (#maker-only-scalp-2026-12-04)
+    "TARGET_GEOMETRY_",                 # цель не ближе стопа (#target-geometry-2026-12-04)
     "VALIDATION_",                      # пороги вердикта готовности к live
     "BREAKEVEN_", "MFE_", "PROTECTIVE_",  # защита прибыли на выходе
     "CORR_CLUSTER", "SYMBOL_PERF_", "REENTRY_", "POST_LOSS", "ANTI_DRAIN",

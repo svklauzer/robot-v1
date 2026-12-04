@@ -82,6 +82,9 @@ const IMPORTANT_DECISIONS = [
   "momentum_aligned_late_entry",
   "extended_from_ema20",
   "extended_from_ema20_shadow",
+  // (#target-geometry-2026-12-04) первая цель ближе стопа — сделка не берётся
+  "target_below_stop",
+  "target_below_stop_shadow",
   "symbol_policy_confidence_too_low",
   "symbol_policy_rr_tp1_too_low",
   "symbol_policy_rr_tp2_too_low",
@@ -1084,6 +1087,8 @@ function decisionLabel(code: string | null | undefined) {
     // достижимость цели и экономика
     tp2_reached_too_rarely: "TP2 достигается слишком редко",
     momentum_aligned_late_entry: "Импульс уже по тренду — поздний вход",
+    target_below_stop: "Цель ближе стопа — сделка не оплачивает риск",
+    target_below_stop_shadow: "Цель ближе стопа (тень)",
     net_rr_blended_too_low: "RR (смешанный) ниже минимума",
     // ExposureGuard: однонаправленные позиции — одна ставка с плечом.
     cluster_direction_cap: "Лимит одного направления у движка",
@@ -1437,4 +1442,4 @@ function groupDecisionEvents(events: any[]) {
 
     return bt - at;
   });
-}
+}

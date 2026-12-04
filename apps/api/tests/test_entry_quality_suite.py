@@ -14,6 +14,16 @@ from core.config import settings
 from services import entry_zone, rsi_gate
 
 
+# (#entry-tests-pinned-2026-12-04) Тесты RSI-зон писались под базовый порог
+# 72/28; 02.12 владелец ужесточил вето до 67/33. Механику проверяем на прежнем.
+@pytest.fixture(autouse=True)
+def _rsi_base(monkeypatch):
+    monkeypatch.setattr(settings, "TREND_HTF_RSI_HARD_OVERHEAT", 72.0)
+    monkeypatch.setattr(settings, "TREND_HTF_RSI_HARD_OVERSOLD", 28.0)
+    # механика урезания размера позднего входа; в бою множитель 1.0 с 04.12
+    monkeypatch.setattr(settings, "RSI_LATE_ENTRY_RISK_MULTIPLIER", 0.55)
+
+
 # ── RSI: три зоны вместо двух ────────────────────────────────────────────────
 
 def test_weak_trend_keeps_the_old_hard_threshold():

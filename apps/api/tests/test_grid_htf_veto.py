@@ -56,9 +56,13 @@ def test_measured_effect_on_the_real_sample():
 
 
 def test_threshold_is_aligned_with_the_other_engines():
-    """Пороги сетки не должны расходиться с трендовым вето — это один принцип."""
-    assert settings.GRID_HTF_RSI_OVERHEAT == settings.TREND_HTF_RSI_HARD_OVERHEAT
-    assert settings.GRID_HTF_RSI_OVERSOLD == settings.TREND_HTF_RSI_HARD_OVERSOLD
+    """Пороги сетки не должны расходиться с трендовым вето — это один принцип.
+
+    (#grid-rsi-own-2026-12-04) 02.12 тренд ужесточён до 67/33, а сетке 67 стоит
+    прибыльной корзины (тест выше). Принцип теперь такой: сетка не строже
+    тренда — её вето режет только то, что тренд режет и так."""
+    assert settings.GRID_HTF_RSI_OVERHEAT >= settings.TREND_HTF_RSI_HARD_OVERHEAT
+    assert settings.GRID_HTF_RSI_OVERSOLD <= settings.TREND_HTF_RSI_HARD_OVERSOLD
 
 
 def test_veto_can_be_disabled():

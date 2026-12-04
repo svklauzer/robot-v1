@@ -102,7 +102,7 @@ def test_walk_forward_metrics_and_reliability(cfg, tmp_path):
     assert m["wf_auc_ci95"] is not None and m["wf_auc_ci95"][0] <= m["wf_auc"] <= m["wf_auc_ci95"][1]
     # признаки не несут сигнала → ДИ обязан включать 0.5, а в warnings это видно
     assert m["wf_auc_ci95"][0] <= 0.5
-    assert any("монетки" in w for w in m["warnings"])
+    assert any("включает 0.5" in w for w in m["warnings"])
 
 
 def test_positive_rate_shift_is_warned(cfg, tmp_path):
@@ -145,8 +145,12 @@ def test_stale_model_is_reloaded_after_retrain(cfg, tmp_path):
     ({"val_auc": 0.4937, "events_per_feature": 13.0, "auc_is_reliable": True}, "shadow"),
     ({"val_auc": 0.70, "events_per_feature": 13.0, "auc_is_reliable": True,
       "wf_auc_ci95": [0.48, 0.80]}, "shadow"),
+    # (#ml-audit-2026-11-25) полномочия требуют ещё живой валидации и EPV
+    # обучающего сплита ≥ 10 — без них даже хорошая офлайн-модель в shadow
     ({"val_auc": 0.70, "events_per_feature": 13.0, "auc_is_reliable": True,
-      "wf_auc_ci95": [0.56, 0.80]}, "advisory"),
+      "wf_auc_ci95": [0.56, 0.80]}, "shadow"),
+    ({"val_auc": 0.70, "events_per_feature": 13.0, "train_events_per_feature": 12.0,
+      "auc_is_reliable": True, "wf_auc_ci95": [0.56, 0.80], "live_auc": 0.60}, "advisory"),
 ])
 def test_effective_mode(cfg, monkeypatch, metrics, expected):
     monkeypatch.setattr(settings, "ML_MODE", "advisory", raising=False)
@@ -177,7 +181,9 @@ def test_feature_contributions_work_for_calibrated_model(cfg, tmp_path):
 def test_drift_status_is_not_fake_ok():
     from services.ml_intelligence_hub import DriftMonitor
     st = DriftMonitor().status()
-    assert st["status"] != "ok" and st["implemented"] is False
+    # (#ml-drift-2026-11-25) монитор реализован; без базы он не имеет права
+    # сказать «ok»
+    assert st["status"] != "ok"
 
 
 # ── статистика и AUC ──────────────────────────────────────────────────────────

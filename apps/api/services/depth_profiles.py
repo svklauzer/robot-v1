@@ -28,7 +28,12 @@ from __future__ import annotations
 from core.config import settings
 
 # Профили ведения, к которым привязана реакция на стакан. Убираем "range", чтобы он не душился скальперским спредом 0.08%
-SCALP_REGIMES = ("scalp")
+# (#depth-profile-tuple-2026-12-04) Кортеж, а не строка. С 17.10 здесь стояло
+# ("scalp") — это строка, и `in` проверял ПОДСТРОКУ: "" in "scalp" истинно, а
+# robot_loop зовёт depth_gate_params(regime) без trade_mode. Каждый трендовый,
+# CRT- и reversal-вход шёл через скальперские пороги стакана (OBI 0.15 вместо
+# 0.05, стенка 0.30 вместо 0.20, спред 0.08% вместо 0.12%).
+SCALP_REGIMES = ("scalp",)
 
 
 def profile_for(regime: str | None, trade_mode: str | None = None) -> str:

@@ -96,11 +96,15 @@ def test_a_trade_that_never_reached_the_new_tp1_is_untouched(db):
     assert all(c["vs_same_rules_pct"] == pytest.approx(0.0) for c in out["curve"])
 
 
-def test_the_comparison_is_with_the_same_rules_not_with_history(db):
+def test_the_comparison_is_with_the_same_rules_not_with_history(db, monkeypatch):
     """Факт прожит по старым правилам (безубыток после TP1). Строка 1.0
     проигрыша — стоп остатка на TP1 — от факта отличается, от себя — нет.
     Остаток, закрытый стопом на TP1, платит недостачу исполнения стопа (здесь
     из настройки, 0.05): 0.5·1.0 + 0.5·0.95 − 0.14 = 0.835 против 0.07."""
+    # (#exit-tests-pinned-2026-12-04) доля фиксации на TP1 калибруется
+    # (0.35 -> 0.40); арифметика теста — для половины
+    from core.config import settings as _s
+    monkeypatch.setattr(_s, "TP1_PARTIAL_CLOSE_SHARE", 0.5)
     _sig(db, traj=[[0, 0.0], [10, 1.2], [20, 0.07]], net=0.07, exit_pct=0.07, mfe=1.2)
 
     full = _row(build(db), 1.0)

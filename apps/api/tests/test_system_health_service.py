@@ -112,7 +112,9 @@ def test_system_health_service_builds_owner_payload_without_route_globals(monkey
         assert payload["ml_outcomes"] == {"status": "ok"}
         assert "production_readiness" in payload
         # (#okx-satellite-2026-09-02)
-        assert payload["active_exchange"] == "htx"
+        # (#okx-active-2026-12-04) активная биржа — та, что в настройках (с 01.12 okx)
+        from core.config import settings as _s
+        assert payload["active_exchange"] == _s.active_exchange
         assert "htx" in payload["exchange_circuit"] and "okx" in payload["exchange_circuit"]
         assert payload["exchange_switch"] == {"safe": True, "inactive_exchange": "okx"}
     finally:

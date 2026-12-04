@@ -128,6 +128,34 @@ def wall_price(side: str, snapshot: dict | None, levels: int = 10) -> float | No
     return max(book, key=lambda x: x[1])[0]
 
 
+def best_price(side: str, snapshot: dict | None) -> float | None:
+    """Лучший уровень СВОЕЙ стороны: бид для лонга, аск для шорта.
+
+    Лимит по этой цене встаёт в очередь и ждёт продавца (покупателя), то есть
+    платит maker-комиссию и не пересекает спред.
+    """
+    if not snapshot:
+        return None
+    book = _levels(snapshot.get("bids") if str(side).lower() == "long" else snapshot.get("asks"))
+    return float(book[0][0]) if book and book[0][0] > 0 else None
+
+
+def _maker_only(regime: str | None) -> bool:
+    """Входит ли режим только лимитом (#maker-only-scalp-2026-12-04).
+
+    Действует лишь при ENTRY_ORDER_TYPE=limit: иначе цель лимита исполнитель
+    всё равно проигнорирует, и вето оставило бы режим совсем без сделок.
+    """
+    if str(getattr(settings, "ENTRY_ORDER_TYPE", "market")).lower() != "limit":
+        return False
+    regimes = {
+        r.strip().lower()
+        for r in str(getattr(settings, "MAKER_ONLY_ENTRY_REGIMES", "") or "").split(",")
+        if r.strip()
+    }
+    return str(regime or "").strip().lower() in regimes
+
+
 def evaluate(
     *,
     side: str,
@@ -153,7 +181,19 @@ def evaluate(
     if last <= 0:
         return _market(["нет цены — зона по умолчанию"], {})
 
+    maker_only = _maker_only(regime)
+
+    def _reject_no_maker(reasons: list[str], depth: dict) -> EntryZoneDecision:
+        return EntryZoneDecision(
+            mode="reject", allowed=False, entry_price=None,
+            entry_from=None, entry_to=None, drift_pct=0.0, ttl_sec=ttl,
+            reasons=reasons + [f"режим {regime} входит только лимитом — встать некуда"],
+            depth=depth,
+        )
+
     if not bool(getattr(settings, "ENTRY_ZONE_DEPTH_AWARE", True)):
+        if maker_only:
+            return _reject_no_maker(["depth-aware зона выключена"], {})
         return _market(["depth-aware зона выключена"], {})
 
     sig: DepthSignal = OrderBookAnalyzer.analyze(snapshot)
@@ -166,6 +206,8 @@ def evaluate(
     # не должен вставать из-за фида. Но факт фиксируется, и по нему уже считается
     # отдельная статистика (/analytics/depth-coverage).
     if not sig.fresh:
+        if maker_only:
+            return _reject_no_maker(["стакан не свежий"], depth)
         return _market(["стакан не свежий — вход по рынку без подтверждения"], depth)
 
     thin = depth_thinness(side, snapshot)
@@ -188,6 +230,20 @@ def evaluate(
             problems.append(f"поток против входа: CVD {sig.cvd_ratio:+.2f}")
 
     if not problems:
+        if maker_only:
+            best = best_price(side, snapshot)
+            if not best:
+                return _reject_no_maker(["книга в порядке, но своя сторона пуста"], depth)
+            half = float(getattr(settings, "ENTRY_ZONE_LIMIT_WIDTH_PCT", 0.10)) / 100.0
+            drift = ((last - best) / last * 100.0) if is_long else ((best - last) / last * 100.0)
+            return EntryZoneDecision(
+                mode="limit_join", allowed=True, entry_price=round(best, 8),
+                entry_from=round(best * (1 - half), 8),
+                entry_to=round(best * (1 + half), 8),
+                drift_pct=drift, ttl_sec=ttl,
+                reasons=[f"maker-only: встаём в лучший уровень {best:.8f} ({drift:+.3f}% к рынку)"],
+                depth=depth,
+            )
         return _market(["книга в порядке — вход по рынку допустим"], depth)
 
     # Переносим вход. Кандидаты: микро-VWAP своей стороны и цена крупнейшего
@@ -197,6 +253,8 @@ def evaluate(
     wall = wall_price(side, snapshot)
     candidates = [p for p in (vwap, wall) if p and p > 0]
     if not candidates:
+        if maker_only:
+            return _reject_no_maker(problems + ["книга пуста"], depth)
         return _market(problems + ["перенести некуда — книга пуста"], depth)
 
     target = min(candidates) if is_long else max(candidates)
@@ -206,6 +264,8 @@ def evaluate(
     max_drift = float(getattr(settings, "ENTRY_ZONE_MAX_DRIFT_PCT", 0.60))
     if drift < 0:
         # Опора ХУЖЕ рынка — переносить бессмысленно, это не улучшение цены.
+        if maker_only:
+            return _reject_no_maker(problems + ["опора хуже рынка"], depth)
         return _market(problems + ["опора хуже рынка — остаёмся по рынку"], depth)
     if drift > max_drift:
         # Ближайшая опора слишком далеко: к моменту, когда цена туда дойдёт,

@@ -333,7 +333,9 @@ class TradePlanBuilder:
                 base_min_tp1 = float(getattr(settings, "MIN_NET_PNL_TP1_USDT", 2.5))
                 base_min_tp2 = float(getattr(settings, "MIN_NET_PNL_TP2_USDT", 6.0))
             relax_margin_pct = max(float(getattr(settings, "MIN_NET_PNL_RELAX_MARGIN_PCT", 0.01)), 0.0)
-            relaxed_min_tp1 = required_margin * relax_margin_pct
+            # (#relax-by-notional-2026-12-04) от номинала, не от маржи: маржа
+            # делится на плечо, и при 10× порог против пыли схлопывался вдесятеро
+            relaxed_min_tp1 = entry_notional * relax_margin_pct
             relaxed_min_tp2 = relaxed_min_tp1 * 1.5
             min_tp1_threshold = min(base_min_tp1, relaxed_min_tp1) if relax_margin_pct > 0 else base_min_tp1
             min_tp2_threshold = min(base_min_tp2, relaxed_min_tp2) if relax_margin_pct > 0 else base_min_tp2

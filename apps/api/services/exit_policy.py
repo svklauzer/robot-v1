@@ -59,6 +59,46 @@ class ExitPolicyService:
             "stale_exit_pct_reference": stale_exit_pct,
         }
 
+    @staticmethod
+    def _capture_band_allowed(regime: str | None) -> bool:
+        """Полоса фиксации до TP1 — только для движков из TREND_CAPTURE_BAND_ENGINES.
+
+        (#band-per-engine-2026-12-04) В тренде откат 30% от MFE до TP1 — обычное
+        дыхание: после него сделки чаще доходят до TP1, чем до стопа, и полоса
+        резала их на 0.4-0.8%. У CRT наоборот: TP1 достигается в четверти сделок,
+        и полоса сохраняет часть хода. Движок определяется так же, как в лимите
+        направления (ExposureGuard.engine_of_regime), — одно правило на проект.
+        """
+        engines = {
+            e.strip().lower()
+            for e in str(getattr(settings, "TREND_CAPTURE_BAND_ENGINES", "crt") or "").split(",")
+            if e.strip()
+        }
+        if not engines:
+            return False
+        from services.exposure_guard import ExposureGuard
+
+        return ExposureGuard.engine_of_regime(str(regime or "").lower()) in engines
+
+    @staticmethod
+    def _tz_exit_allowed(regime: str | None) -> bool:
+        """Ведут ли сделку этого движка трендовые приборы ТЗ (#crt-own-exit-2026-12-04).
+
+        Режим не передан — прежнее поведение (TZ-путь по trade_mode), чтобы
+        вызовы без regime не меняли смысл.
+        """
+        from services.exposure_guard import ExposureGuard
+
+        engine = ExposureGuard.engine_of_regime(str(regime or "").lower())
+        if engine == "unknown":
+            return True
+        engines = {
+            e.strip().lower()
+            for e in str(getattr(settings, "TZ_EXIT_ENGINES", "trend,reversal") or "").split(",")
+            if e.strip()
+        }
+        return engine in engines
+
     def _result_pct(self, side: str, entry_price: float, current_price: float) -> float:
         if not entry_price:
             return 0.0
@@ -155,7 +195,7 @@ class ExitPolicyService:
         Если TZ_USE_DYNAMIC_ATR_STOPS=true и передан ATR, пороги считаются от волатильности.
         Иначе — от фиксированной дистанции стопа (legacy).
         """
-        use_atr = bool(getattr(settings, "TZ_USE_DYNAMIC_ATR_STOPS", False))
+        use_atr = bool(settings.TZ_USE_DYNAMIC_ATR_STOPS)
         
         # Конвертируем ATR в проценты, если он передан
         atr_pct = None
@@ -306,7 +346,18 @@ class ExitPolicyService:
             bool(getattr(settings, "TZ_TREND_EXIT_ONLY", False))
             and str(trade_mode or "").lower() in ("trend", "trend_up", "trend_down", "ride")
             and isinstance(tz_context, dict)
+            and self._tz_exit_allowed(regime)
         )
+        # (#crt-own-exit-2026-12-04) Движок вне TZ-пути сохраняет аварийный стоп:
+        # раньше он жил только внутри tz_trend_exit и у CRT срезал убыток на -3%
+        # раньше планового стопа (3.9-5% по выгрузке 01-04.12).
+        if not tz_path_active and not self._tz_exit_allowed(regime):
+            hard = float(getattr(settings, "TZ_HARD_STOP_LOSS_PCT", 0.0) or 0.0)
+            if hard > 0 and current_pct <= -hard:
+                return ExitDecision(
+                    exit=True, reason="hard_stop", exit_price=current_price,
+                    note=f"hard_stop cur={current_pct:.4f} <= -{hard}",
+                )
         if be_enabled and not tz_path_active and mfe >= be_arm:
             if current_pct <= be_floor or current_pct <= be_hard_floor:
                 return ExitDecision(
@@ -317,11 +368,7 @@ class ExitPolicyService:
                 )
 
         # 2. И только теперь отдаем управление приборам ТЗ (если это тренд)
-        if (
-            bool(getattr(settings, "TZ_TREND_EXIT_ONLY", False))
-            and str(trade_mode or "").lower() in ("trend", "trend_up", "trend_down", "ride")
-            and isinstance(tz_context, dict)
-        ):
+        if tz_path_active:
             try:
                 from services.tz_trend_exit import evaluate as tz_exit_eval
 
@@ -422,7 +469,7 @@ class ExitPolicyService:
                                 f"dd={drawdown_from_mfe:.4f} prot={_prot:.4f}"
                             ),
                         )
-                if bool(getattr(settings, "TREND_CAPTURE_BAND_ENABLED", True)):
+                if bool(getattr(settings, "TREND_CAPTURE_BAND_ENABLED", True)) and self._capture_band_allowed(regime):
                     _band_arm = float(getattr(settings, "TREND_CAPTURE_ARM_PCT", 0.25))
                     _band_give = float(getattr(settings, "TREND_CAPTURE_GIVEBACK_SHARE", 0.25))
                     if (
@@ -679,7 +726,7 @@ class ExitPolicyService:
             # ride требует 0.8%). Здесь — тугой трейл ИМЕННО в этой полосе:
             # как только mfe >= ride_min_mfe, ярус 2 отключается и работает
             # широкий ride-трейл выше (раннеров не режем).
-            if bool(getattr(settings, "TREND_CAPTURE_BAND_ENABLED", True)):
+            if bool(getattr(settings, "TREND_CAPTURE_BAND_ENABLED", True)) and self._capture_band_allowed(regime):
                 band_arm = float(getattr(settings, "TREND_CAPTURE_ARM_PCT", 0.55))
                 band_give = float(getattr(settings, "TREND_CAPTURE_GIVEBACK_SHARE", 0.25))
                 if (
@@ -807,6 +854,7 @@ class ExitPolicyService:
         position_notional_usdt: float | None = None,
         signal_age_sec: float | None = None,
         tz_context: dict | None = None, # Прокидываем контекст индикаторов рынка
+        tp1_price: float | None = None,
     ) -> ExitDecision:
         side = str(side).lower()
         lifecycle = lifecycle or {}
@@ -836,45 +884,54 @@ class ExitPolicyService:
                 note=f"RUNNER_HIT_TP2: cur={current_pct:.2f} tp2={tp2_pct:.2f}"
             )
 
-        # ── ЭТАП 2: ДИНАМИЧЕСКИЙ АТР-ТРЕЙЛ ДЛЯ РANНЕРОВ (ДЫХАНИЕ РЫНКА) ──
-        # Если включен режим динамических стопов по ATR
-        if bool(getattr(settings, "TZ_USE_DYNAMIC_ATR_STOPS", True)) and atr_v > 0 and entry_price > 0:
-            # Переводим текущий ATR в проценты от цены входа
+        # ── ЭТАП 2: ATR-ТРЕЙЛ РАННЕРА ──
+        # (#post-tp1-atr-arm-2026-12-04) Взводится, только когда цена ушла за TP1
+        # минимум на POST_TP1_ATR_TRAIL_ARM_MULT × ATR. Раньше условие было
+        # `mfe >= current - 1.5·ATR`, а MFE всегда ≥ текущего — ступень считалась
+        # взведённой всегда и своим `exit=False` закрывала дорогу этапу 3.
+        # ВНИМАНИЕ: signal_lifecycle не передаёт сюда tz_context, поэтому в
+        # проде atr_v = 0 и ступень не работает. Включать её — отдельное решение.
+        if bool(settings.TZ_USE_DYNAMIC_ATR_STOPS) and atr_v > 0 and entry_price > 0:
             atr_pct = (atr_v / entry_price) * 100.0
-            
-            # Задаем размер люфта (поводка): даем цене дышать на расстоянии 2.2 * ATR от пика
-            trail_buffer_pct = atr_pct * float(getattr(settings, "ATR_TRAIL_START_MULT", 2.2))
-            
-            # Порог активации трейлинга: включаем защиту только когда цена ушла выше TP1 минимум на 1.5 * ATR
-            if mfe >= (current_pct - atr_pct * 1.5):
-                # Рассчитываем динамический уровень защищенного профита
-                protected_pct = mfe - trail_buffer_pct
-                
-                # КРИТИЧЕСКИЙ ИНВАРИАНТ: Защитный уровень подтягивания НЕ может быть ниже безубытка (net_safe)
-                # Но он плавно ползет вверх ЗА ценой, оставляя ей ОГРОМНЫЙ зазор (2.2 * ATR) для дыхания
-                protected_pct = max(protected_pct, net_safe_pct)
-                
+            trail_buffer_pct = atr_pct * float(settings.POST_TP1_ATR_TRAIL_BUFFER_MULT)
+            tp1_pct = (
+                self._result_pct(side, entry_price, float(tp1_price))
+                if tp1_price is not None and float(tp1_price) > 0
+                else None
+            )
+            arm_pct = (
+                tp1_pct + atr_pct * float(settings.POST_TP1_ATR_TRAIL_ARM_MULT)
+                if tp1_pct is not None
+                else None
+            )
+            if arm_pct is not None and mfe >= arm_pct:
+                # Пол — net_safe: уже взятое за TP1 трейл назад не отдаёт.
+                protected_pct = max(mfe - trail_buffer_pct, net_safe_pct)
                 if current_pct <= protected_pct:
                     return ExitDecision(
                         exit=True,
                         reason="post_tp1_atr_trailing_stop",
                         exit_price=current_price,
-                        note=f"ATR_RIDER_EXIT: mfe={mfe:.2f}% текущий={current_pct:.2f}% стоп_уровень={protected_pct:.2f}% (люфт ATR={trail_buffer_pct:.2f}%)"
+                        note=f"ATR_RIDER_EXIT: mfe={mfe:.2f}% cur={current_pct:.2f}% level={protected_pct:.2f}% (buffer {trail_buffer_pct:.2f}%, arm {arm_pct:.2f}%)"
                     )
-                    
-                return ExitDecision(exit=False, note=f"ATR_RIDING: цена дышит свободно внутри буфера {trail_buffer_pct:.2f}%")
+                return ExitDecision(exit=False, note=f"ATR_RIDING: buffer {trail_buffer_pct:.2f}%, level {protected_pct:.2f}%")
 
-        # ── ЭТАП 3: РЕЗЕРВНЫЙ АБСОЛЮТНЫЙ БЭКСТОП (Если ATR не готов) ──
+        # ── ЭТАП 3: ТРЕЙЛ ОТДАЧИ ПОСЛЕ TP1 ──
         if bool(getattr(settings, "POST_TP1_TRAIL_ENABLED", True)):
             trail_min_mfe = float(getattr(settings, "POST_TP1_TRAIL_MIN_MFE_PCT", 0.60))
             trail_share = float(getattr(settings, "POST_TP1_TRAIL_GIVEBACK_SHARE", 0.40))
             if mfe >= trail_min_mfe and drawdown_from_mfe >= mfe * trail_share:
-                protected_pct = self._achievable_pct(max(net_safe_pct, 0.0), current_pct)
-                return ExitDecision(
-                    exit=True, reason="post_tp1_giveback_trail",
-                    exit_price=current_price,
-                    note=f"BACKSTOP_EXIT: mfe={mfe:.4f} cur={current_pct:.4f}"
-                )
+                # (#post-tp1-net-gate-2026-12-04) Экономический гейт, потерянный
+                # при переписывании 22.09 (d19e89a): фиксировать в минус по
+                # комиссии смысла нет — лучше дождаться TP2 или стопа.
+                est_net = self._estimated_net_usdt(current_pct, position_notional_usdt, fee_rate=fee_rate)
+                min_net = float(getattr(settings, "MIN_PROTECTIVE_NET_USDT", 0.25))
+                if est_net is None or est_net >= min_net:
+                    return ExitDecision(
+                        exit=True, reason="post_tp1_giveback_trail",
+                        exit_price=current_price,
+                        note=f"BACKSTOP_EXIT: mfe={mfe:.4f} cur={current_pct:.4f} net={est_net}"
+                    )
 
         return ExitDecision(exit=False)
 

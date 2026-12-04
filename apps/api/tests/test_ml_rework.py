@@ -71,7 +71,9 @@ def test_row_without_planned_risk_is_excluded_not_guessed():
 
 
 def test_default_label_is_the_expectancy_one():
-    assert settings.ML_LABEL_KIND == "beats_costs"
+    # (#ml-v6-2026-11-25) Метка ожидания теперь net_r (чистый результат в R,
+    # порог ML_LABEL_NET_R_MIN); beats_costs остаётся допустимым вариантом.
+    assert settings.ML_LABEL_KIND in ("net_r", "beats_costs")
     assert settings.ML_LABEL_MIN_R > 0
 
 
@@ -109,9 +111,12 @@ def test_dead_regime_features_are_gone():
 
     Константа не несёт информации, но участвует в регуляризации и размывает
     веса живых признаков.
+
+    (#ml-v7-2026-11-24) Тренд снова торгуется, и признаки вернулись живыми.
+    Мёртвыми остаются режимы без сделок — их в векторе быть не должно.
     """
-    assert "is_trend_up" not in FEATURE_NAMES
-    assert "is_trend_down" not in FEATURE_NAMES
+    for dead in ("is_range", "is_reversal", "momentum_ord", "log_stop_distance"):
+        assert dead not in FEATURE_NAMES
 
 
 def test_decisive_features_are_present():
@@ -140,7 +145,8 @@ def test_feature_vector_matches_the_contract_length():
     import math
     assert vec[idx["hour_sin"]] == pytest.approx(math.sin(2 * math.pi * 14 / 24))
     assert vec[idx["hour_cos"]] == pytest.approx(math.cos(2 * math.pi * 14 / 24))
-    assert vec[idx["is_crt"]] == 1.0
+    from services.ml_features import features_dict
+    assert features_dict(row)["is_crt"] == 1.0  # is_crt вне вектора v7+, но считается
     assert vec[idx["rr_asymmetry"]] > 1.0, "TP2 дальше TP1 — асимметрия > 1"
 
 

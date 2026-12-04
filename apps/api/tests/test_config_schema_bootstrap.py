@@ -28,7 +28,9 @@ def test_capital_leak_entry_gates_enforced_by_default():
 
     assert cfg.TREND_TRIGGER_MODE == "enforce"
     assert cfg.TZ_MODE == "enforce"
-    assert cfg.TP_REACH_MODE == "enforce"
+    # (#tp-reach-shadow-2026-09-06) Гейт достижимости отпущен в shadow намеренно,
+    # 02.12 дефолт кода приведён к блупринту — обоснование в тесте блупринта ниже.
+    assert cfg.TP_REACH_MODE == "shadow"
 
 
 def test_dynamic_sizing_uses_capital_by_default():
@@ -140,8 +142,10 @@ def test_dynamic_tp2_settings_are_declared_and_trend_range_off_by_default():
     ):
         assert name in names, f"{name} must be declared on Settings"
 
-    assert cfg.TREND_TP2_DYNAMIC_ENABLED is False
-    assert cfg.RANGE_TP2_DYNAMIC_ENABLED is False
+    # TREND и RANGE раскатаны владельцем (в проде через env, 01.12 дефолт кода приведён
+    # к нему коммитом «привели к единым значениям ключи»), RANGE тоже.
+    assert cfg.TREND_TP2_DYNAMIC_ENABLED is True
+    assert cfg.RANGE_TP2_DYNAMIC_ENABLED is True
     # CRT_TP2_DYNAMIC_ENABLED — see test_crt_tp2_dynamic_enabled_after_live_evidence above.
 
 
@@ -215,8 +219,22 @@ def test_render_blueprint_is_a_bounded_directional_live_ramp():
 
     assert env["GRID_ENABLED"] == "false"
     assert env["GRID_KILL_SWITCH_ENABLED"] == "true"
-    assert float(env["RISK_PER_TRADE_PCT"]) <= 0.25
-    assert int(env["ANTI_DRAIN_MAX_OPEN_POSITIONS"]) <= 2
-    assert float(env["MAX_DAILY_LOSS_PCT"]) <= 1.0
-    assert float(env["ANTI_DRAIN_MAX_DAILY_LOSS_PCT"]) <= 1.0
-    assert float(env["MAX_DRAWDOWN_PCT"]) <= 5.0
+    # (#paper-vs-live-risk-2026-12-04) Рампа теперь не значение блупринта, а
+    # ворота: блупринт — бумажный профиль, потолки рампы записаны в нём же, и
+    # с ENABLE_LIVE_ORDERS=true бумажный профиль live не проходит.
+    assert float(env["LIVE_RAMP_MAX_RISK_PER_TRADE_PCT"]) <= 0.25
+    assert int(env["LIVE_RAMP_MAX_OPEN_POSITIONS"]) <= 2
+    assert float(env["LIVE_RAMP_MAX_DAILY_LOSS_PCT"]) <= 1.0
+    assert float(env["LIVE_RAMP_MAX_DRAWDOWN_PCT"]) <= 5.0
+
+    from core.config import Settings
+
+    paper = Settings(**{k: v for k, v in env.items() if k in Settings.model_fields and v is not None})
+    live = Settings(**{**{k: v for k, v in env.items() if k in Settings.model_fields and v is not None},
+                       "ENABLE_LIVE_ORDERS": True})
+    ramp_keys = ("RISK_PER_TRADE_PCT", "MAX_DAILY_LOSS_PCT", "ANTI_DRAIN_MAX_DAILY_LOSS_PCT",
+                 "MAX_DRAWDOWN_PCT", "ANTI_DRAIN_MAX_OPEN_POSITIONS")
+    over = [k for k in ramp_keys if any(k + "=" in v for v in paper.live_ramp_violations())]
+    blockers = " ".join(live.production_blockers())
+    for key in over:
+        assert key + "=" in blockers, f"{key} выше потолка рампы, но live не заблокирован"

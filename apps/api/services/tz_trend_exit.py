@@ -59,6 +59,11 @@ EXIT_FAMILY = {
     "kama_broken": "kama",
     "adx_fading_from_peak": "adx",
     "obv_reversed": "obv",
+    # (#hard-stop-label-2026-12-04) Аварийный стоп TZ_HARD_STOP_LOSS_PCT не был в
+    # таблице и закрывал сделки с причиной `tz_unknown`: в выгрузке 01-04.12
+    # четыре закрытия по -3% (PI #1485, DOT #1487, LTC #1492, AVAX #1493)
+    # выглядели как неизвестный сбой, а не как сработавший предохранитель.
+    "hard_stop_loss": "hard_stop",
 }
 
 
@@ -131,7 +136,7 @@ def evaluate(
     # 1. Экстренный выход: цена ПРОБИЛА KAMA с буфером.
     if close_v is not None and kama_v is not None and kama_v > 0:
         # Проверяем, включен ли режим ATR
-        use_atr = bool(getattr(settings, "TZ_USE_DYNAMIC_ATR_STOPS", False))
+        use_atr = bool(settings.TZ_USE_DYNAMIC_ATR_STOPS)
         
         if use_atr and atr_v is not None and atr_v > 0:
             # Динамический буфер: ATR * множитель
@@ -195,7 +200,7 @@ def stop_from_kama(
     if kama_v is None or kama_v <= 0:
         return None
     
-    use_atr = bool(getattr(settings, "TZ_USE_DYNAMIC_ATR_STOPS", False))
+    use_atr = bool(settings.TZ_USE_DYNAMIC_ATR_STOPS)
     
     if use_atr and atr is not None:
         mult = float(getattr(settings, "TZ_STOP_LOSS_ATR_MULT", 2))

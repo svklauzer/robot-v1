@@ -17,7 +17,10 @@ from services.okx_client import OKXClient
 # ── active_exchange: нормализация, fail-safe ────────────────────────────────
 
 def test_active_exchange_defaults_to_htx():
-    assert Settings().active_exchange == "htx"
+    """(#okx-active-2026-12-04) Дефолт кода с 01.12 — okx (приведён к проду).
+    Стережём механизм: свойство возвращает объявленный дефолт ACTIVE_EXCHANGE."""
+    expected = str(Settings.model_fields["ACTIVE_EXCHANGE"].default).lower()
+    assert Settings().active_exchange == expected
 
 
 def test_active_exchange_accepts_okx():

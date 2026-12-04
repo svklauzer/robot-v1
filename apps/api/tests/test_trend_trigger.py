@@ -76,12 +76,17 @@ def test_short_chasing_is_blocked_symmetrically():
     assert decision.extension_atr == pytest.approx(3.0)
 
 
-def test_pullback_against_the_trade_is_not_extension():
+def test_pullback_against_the_trade_is_not_extension(monkeypatch):
     """Цена ушла ПРОТИВ направления сделки — это не «догоняем импульс».
 
     Отрицательная растянутость не должна блокировать вход: правило запрещает
     гнаться за движением, а не входить на откате.
     """
+    # (#min-extension-2026-12-04) Нижний порог (цена обязана вернуться за EMA20)
+    # владелец включил 02.12 отдельным флагом — у него своё правило и свои
+    # тесты. Здесь проверяем только верхний порог растянутости.
+    from core.config import settings as _s
+    monkeypatch.setattr(_s, "TREND_MIN_EXTENSION_ENABLED", False)
     decision = trend_trigger.evaluate(_tfs(96.0, 100.0, 1.0),
                                       regime="trend_up_candidate", side="long")
     assert decision.allowed

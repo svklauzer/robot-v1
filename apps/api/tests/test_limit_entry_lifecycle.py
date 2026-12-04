@@ -57,6 +57,16 @@ def test_limit_entry_ignores_the_far_edge_of_the_corridor(limit_mode):
 
 
 def test_limit_entry_fires_at_the_target_and_books_it(limit_mode):
+    """(#limit-fill-honesty-2026-12-04) Касание цели заявку в очереди не
+    исполняет; исполняет только проход рынка сквозь уровень. Книжится по цели."""
+    assert _trigger(_Signal(side="long", target=1.4097), price=1.4097)[0] is False
+    ready, fill = _trigger(_Signal(side="long", target=1.4097), price=1.4096)
+
+    assert ready is True and fill == 1.4097
+
+
+def test_touch_fill_is_restored_only_by_the_flag(limit_mode, monkeypatch):
+    monkeypatch.setattr(settings, "LIMIT_FILL_REQUIRE_TRADE_THROUGH", False)
     ready, fill = _trigger(_Signal(side="long", target=1.4097), price=1.4097)
 
     assert ready is True and fill == 1.4097

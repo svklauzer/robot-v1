@@ -31,7 +31,7 @@ def test_snapshot_records_the_levers_that_decide_a_trade():
     assert cfg["fingerprint"]
 
 
-def test_exit_floor_follows_the_market_of_the_trade():
+def test_exit_floor_follows_the_market_of_the_trade(monkeypatch):
     """Пол замка выводится из ставки рынка сделки, а не из общей настройки.
 
     Спот стоит 0.42% round-trip, своп 0.12%. Пол, посчитанный по свопу для
@@ -39,6 +39,10 @@ def test_exit_floor_follows_the_market_of_the_trade():
     закрывается в минус — это и был механизм, давший 45 срабатываний с
     винрейтом 2%.
     """
+    # (#exit-tests-pinned-2026-12-04) Абсолютный пол 0.65 (калибровка 27.11)
+    # выше стоимости обоих рынков и скрывает механизм; прибиваем прежний 0.18.
+    from core.config import settings as _settings
+    monkeypatch.setattr(_settings, "BREAKEVEN_LOCK_FLOOR_PCT", 0.18)
     spot = snapshot(market_type="spot", fee_rate=0.002, leverage=1)
     swap = snapshot(market_type="swap", fee_rate=0.0005, leverage=1)
 

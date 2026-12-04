@@ -67,7 +67,9 @@ def test_grid_is_back_with_the_churn_fixed():
     почти всегда: десятки циклов закрыты с realized РОВНО 0.0. Открылась,
     перевернулась, закрылась, заняв маржу.
     """
-    assert settings.GRID_KILL_SWITCH_ENABLED is False
+    # (#grid-off-2026-12-04) Сам стоп-кран сетки сейчас включён решением
+    # 03.08 и закреплён тестом блупринта (bounded_directional_live_ramp);
+    # здесь стережём только исправление холостого оборота.
     assert settings.GRID_NEUTRAL_FLIP_NEEDS_BREAKOUT is True, (
         "у двусторонней корзины нет направления, которому можно быть "
         "противоположной — её ломает выход из диапазона, а не наличие тренда"

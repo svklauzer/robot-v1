@@ -39,6 +39,12 @@ export const CLOSE_REASON_LABELS: Record<string, string> = {
   // структуры (KAMA/ADX/OBV), не на отданную прибыль — бэкстоп фиксирует по
   // текущей цене сделку, которая отдала бОльшую часть значимого MFE.
   tz_mfe_giveback_backstop: "ТЗ: фиксация отданной прибыли",
+  tz_kama: "ТЗ: пробой KAMA",
+  tz_adx: "ТЗ: затухание ADX",
+  tz_obv: "ТЗ: разворот OBV",
+  tz_hard_stop: "ТЗ: аварийный стоп",
+  hard_stop: "Аварийный стоп",
+  post_tp1_atr_trailing_stop: "ATR-трейл после TP1",
   // (#progressive-tp2-2026-09-03) TP2 стал этапом, а не потолком: на нём
   // фиксируется доля остатка, хвост едет под трейлом.
   tp2_partial: "TP2: частичная фиксация",

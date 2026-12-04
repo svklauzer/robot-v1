@@ -24,7 +24,10 @@ def test_the_chosen_level_and_the_trail_it_replaces():
     +9.3 п.п.), трейл 0.4·MFE выключен (−1.1 п.п.). Одно без другого не
     ставится: включённый трейл на высоком пике книжит +0.30% — ниже стопа."""
     assert float(settings.POST_TP1_LOCK_FRAC) == 1.0
-    assert settings.POST_TP1_TRAIL_ENABLED is False
+    # (#post-tp1-trail-back-2026-12-04) 26.11 владелец вернул трейл (revert
+    # «POST_TP1_TRAIL_ENABLED false»). При стопе на TP1 он не может книжить
+    # ниже стопа: стоп срабатывает раньше, а трейл выходит по текущей цене
+    # только когда она ещё выше TP1. Решение по флагу — владельца.
 
 
 def test_long_stop_goes_to_the_share_of_the_tp1_distance():

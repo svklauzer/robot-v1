@@ -34,6 +34,37 @@ import pytest
 from core.config import settings
 
 
+# (#exit-tests-pinned-2026-12-04) Тесты этого файла проверяют МЕХАНИКУ выхода и
+# писались под калибровку 03.11.2026 (последний зелёный срез). После неё
+# владелец перекалибровал пороги (замок 0.45/0.18 -> 0.95/0.65, полоса
+# 0.25/0.25 -> 0.60/0.30, ride 0.8 -> 1.2 и т.д.), и 13 тестов упали не из-за
+# кода, а из-за чисел. Пороги прибиваются здесь, прод их не видит.
+_EXIT_CALIBRATION_2026_11_03 = {
+    "BREAKEVEN_LOCK_ARM_PCT": 0.45,
+    "BREAKEVEN_LOCK_FLOOR_PCT": 0.18,
+    "EXIT_REQUIRE_FLOW_CONFIRM": True,
+    "TREND_CAPTURE_ARM_PCT": 0.25,
+    "TREND_CAPTURE_FLOOR_PCT": 0.30,
+    "TREND_CAPTURE_GIVEBACK_SHARE": 0.25,
+    # движок полосы выбирается отдельно (test_leak_audit_2026_12_04); здесь
+    # проверяется её механика при любом режиме, в том числе без regime
+    "TREND_CAPTURE_BAND_ENGINES": "crt,trend,reversal,unknown",
+    "TREND_RIDE_MIN_MFE_TO_PROTECT_PCT": 0.8,
+    "TREND_RIDE_TRAIL_DRAWDOWN_PCT": 0.50,
+    "TZ_EXIT_ADX_PEAK_MIN": 35.0,
+    "TZ_EXIT_KAMA_BUFFER_ATR_MULT": 2.0,
+    "TZ_HARD_STOP_LOSS_PCT": 2.5,
+    "POST_TP1_LOCK_FRAC": 0.0,
+}
+
+
+@pytest.fixture(autouse=True)
+def _exit_calibration(monkeypatch):
+    for key, value in _EXIT_CALIBRATION_2026_11_03.items():
+        monkeypatch.setattr(settings, key, value, raising=False)
+
+
+
 # ── ловушка имён ────────────────────────────────────────────────────────────
 def test_breakeven_lock_and_breakeven_stop_are_different_mechanisms():
     """Похожие имена, разный код. Именно на этом я и ошибся."""

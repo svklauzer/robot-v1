@@ -26,6 +26,10 @@ def _controller(auc):
         "events_per_feature": 12.0,
         "auc_is_reliable": True,
         "wf_auc_ci95": [0.55, 0.70],
+        # (#ml-audit-2026-11-25) полномочия требуют EPV обучающего сплита ≥ 10
+        # и живой валидации; здесь проверяется граница по val_auc
+        "train_events_per_feature": 12.0,
+        "live_auc": 0.60,
     }
     c._metrics_block = lambda: metrics   # noqa: SLF001 — подменяем источник метрик
     c._val_auc = lambda: auc             # noqa: SLF001
