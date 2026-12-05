@@ -69,11 +69,47 @@ def ml_exit_replay(limit: int = 2000, profile: str = "trend"):
     умел только scalp/range и молча пропускал трендовый контур, то есть основную
     массу сделок и ровно то место, где сидит потолок прибыли.
     """
+    # (#exit-replay-async-2026-12-05) Перебор ~430 наборов по ~1000 траекторий
+    # шёл дольше 2 минут: страница Back test висела и падала по таймауту.
+    # Считаем в фоне один раз на 15 минут, отвечаем готовым или статусом.
+    return _exit_replay_cached(str(profile).lower(), int(limit))
+
+
+_REPLAY: dict = {}
+_REPLAY_TTL_SEC = 900.0
+
+
+def _exit_replay_cached(profile: str, limit: int, *, run_sync: bool = False) -> dict:
+    import threading
+    import time
+
     from services.exit_replay import build as build_scalp, build_trend
 
-    if str(profile).lower() == "scalp":
-        return build_scalp(limit=limit)
-    return build_trend(limit=limit)
+    key = (profile if profile == "scalp" else "trend", limit)
+    ent = _REPLAY.get(key)
+    now = time.time()
+    if ent and ent.get("result") is not None and now - ent["at"] < _REPLAY_TTL_SEC:
+        return {**ent["result"], "computed_at": ent["at"]}
+
+    def work():
+        try:
+            res = build_scalp(limit=limit) if key[0] == "scalp" else build_trend(limit=limit)
+            _REPLAY[key] = {"result": res, "at": time.time(), "running": False}
+        except Exception as exc:  # noqa: BLE001
+            _REPLAY[key] = {"result": {"status": "error", "message": str(exc)[:300]},
+                            "at": time.time(), "running": False}
+
+    if run_sync:
+        work()
+        return _REPLAY[key]["result"]
+    if not (ent and ent.get("running")):
+        _REPLAY[key] = {**(ent or {}), "running": True, "started": now}
+        threading.Thread(target=work, daemon=True).start()
+    stale = (ent or {}).get("result")
+    if stale is not None:  # старый результат лучше пустого экрана — с пометкой
+        return {**stale, "computed_at": ent.get("at"), "refreshing": True}
+    return {"status": "computing", "profile": key[0],
+            "message": "Перебор параметров считается в фоне (1–3 минуты). Страница обновится сама."}
 
 
 @router.get("/walk-forward", dependencies=[Depends(require_owner_action)])

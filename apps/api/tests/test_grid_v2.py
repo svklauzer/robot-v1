@@ -248,3 +248,4 @@ def test_candle_store_retries_rate_limit_and_keeps_partial(tmp_path, monkeypatch
     with pytest.raises(RateLimitExceeded):
         cs.get("X/USDT", days=2, market=M(1, 99), sleep=lambda s: None)
     assert len(cs._MEM[("X/USDT", "5m")]) == 300                              # первая страница сохранена
+

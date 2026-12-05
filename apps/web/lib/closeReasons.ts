@@ -13,6 +13,9 @@ export const CLOSE_REASON_LABELS: Record<string, string> = {
   tp2_reached: "TP2 достигнут",
   tp1_reached: "TP1 достигнут",
   stop_loss: "Стоп",
+  // (#ui-sync-2026-12-05) встречаются в журнале, подписи не было
+  tz_unknown: "Выход ТЗ (причина не записана)",
+  limit_not_filled: "Лимит не исполнен",
   breakeven_stop: "Безубыток-стоп (после TP1)",
   scalp_time_stop: "Скальп: тайм-стоп",
   low_grade_capital_release: "Слабый грейд: высвобождение капитала",

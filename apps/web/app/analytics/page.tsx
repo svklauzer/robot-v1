@@ -836,7 +836,7 @@ function MfeMaeRow({ label, item, maxAbs }: { label: string; item: any; maxAbs: 
       </div>
       <div className="flex flex-wrap gap-x-3 text-xs text-cyan-100/70">
         <span className="text-red-300">{item.avg_mae_pct}%</span>
-        <span className="text-emerald-300">+{item.avg_mfe_pct}%</span>
+        <span className={Number(item.avg_mfe_pct) >= 0 ? "text-emerald-300" : "text-red-300"}>{Number(item.avg_mfe_pct) > 0 ? "+" : ""}{item.avg_mfe_pct}%</span>
         <span className={edgeCls}>edge {item.edge_ratio ?? "—"}</span>
         <span>capt {item.capture_rate_pct != null ? `${item.capture_rate_pct}%` : "—"}</span>
         <span className={netCls}>{item.net_pnl_usdt} USDT</span>

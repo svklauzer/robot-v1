@@ -384,6 +384,19 @@ export default function FundingArbPage() {
           </label>
         </div>
 
+        {/* (#ui-sync-2026-12-05) Таблица — последние записанные оценки. Пока
+            арбитраж выключен, новые не пишутся, и строки сентября выглядели
+            как текущие. Возраст свежей строки показан явно. */}
+        {(() => {
+          const newest = opportunities.reduce((m: number, it: any) => Math.max(m, Date.parse(it?.created_at) || 0), 0);
+          const ageH = newest ? (Date.now() - newest) / 3_600_000 : null;
+          return ageH != null && ageH > 24 ? (
+            <div className="mb-3 rounded-xl border border-amber-900/60 bg-amber-950/20 px-3 py-2 text-xs text-amber-100">
+              Последняя оценка — {new Date(newest).toLocaleString("ru-RU")} ({Math.round(ageH / 24)} дн. назад). Новые
+              строки не пишутся, пока арбитраж выключен; ставки и цены ниже устарели.
+            </div>
+          ) : null;
+        })()}
         {opportunities.length > 0 ? (
           <div className="overflow-x-auto">
             <table className="min-w-full text-left text-sm">

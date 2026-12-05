@@ -538,11 +538,38 @@ class MLOutcomeStatsService:
             and r.get("ml_score") is not None
         ]
 
+        # (#ml-cohort-sync-2026-12-05) Страница ML читает `cohort`, а живой
+        # эндпоинт его не отдавал: когорта по версии фич была только в
+        # services/ml_shadow_report.py, который никто не вызывает. Отчёт мешал
+        # скоры всех версий модели. Как там: есть строки текущей версии —
+        # судим только по ним; legacy остаётся справочно.
+        from services.ml_features import FEATURE_VERSION
+
+        def _fv(r: dict):
+            v = r.get("ml_feature_version")
+            try:
+                return int(v) if v is not None else None
+            except (TypeError, ValueError):
+                return None
+
+        min_cohort = 100
+        current = [r for r in closed_with_score if _fv(r) == FEATURE_VERSION]
+        cohort = {
+            "current_version": FEATURE_VERSION,
+            "current_n": len(current),
+            "legacy_n": len(closed_with_score) - len(current),
+            "needed_for_verdict": min_cohort,
+            "basis": "current_version" if current else "legacy_mixture",
+        }
+        if current:
+            closed_with_score = current
+
         if len(closed_with_score) < 5:
             return {
                 "status": "insufficient_sample",
                 "message": f"Нужно минимум 5 сделок с ml_score, сейчас {len(closed_with_score)}",
                 "scored_closed": len(closed_with_score),
+                "cohort": cohort,
             }
 
         label_kind = str(getattr(settings, "ML_LABEL_KIND", "beats_costs"))
@@ -649,9 +676,14 @@ class MLOutcomeStatsService:
                 verdict = "weak_signal"
             else:
                 verdict = "no_edge_yet"
+        if cohort["basis"] != "current_version":
+            verdict, verdict_source = "waiting_for_current_cohort", "legacy_mixture"
+        elif len(closed_with_score) < min_cohort and verdict != "insufficient_sample":
+            verdict = "cohort_accumulating"
 
         return {
             "status": "ok",
+            "cohort": cohort,
             "scored_closed": len(closed_with_score),
             "live_auc": live_auc,
             "live_auc_vs_train_label": live_auc_vs_train_label,

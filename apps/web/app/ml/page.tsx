@@ -290,8 +290,8 @@ export default function MLPage() {
               <Row k="Закрытых со score" v={shadow.scored_closed} />
               <Row k="Когорта текущей версии"
                    v={shadow.cohort ? `${shadow.cohort.current_n} / ${shadow.cohort.needed_for_verdict}` : "—"} />
-              <Row k="Версия фич когорты" v={shadow.cohort?.current_version} />
-              <Row k="Legacy (справочно)" v={shadow.cohort?.legacy_n} />              
+              <Row k="Версия фич когорты" v={shadow.cohort?.current_version ?? "—"} />
+              <Row k="Legacy (справочно)" v={shadow.cohort?.legacy_n ?? "—"} />              
               <Row
                 k={`AUC vs ${shadow.train_label_kind || "train label"}`}
                 v={shadow.live_auc_vs_train_label ?? "—"}

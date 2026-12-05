@@ -44,7 +44,17 @@ export default function BacktestPage() {
     load();
   }, [profile]);
 
+  // (#exit-replay-async-2026-12-05) бэкенд считает перебор в фоне — опрашиваем,
+  // пока не будет готово
+  useEffect(() => {
+    if (data?.status !== "computing") return;
+    const t = setTimeout(load, 15000);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [data]);
+
   const ok = data?.status === "ok";
+  const computing = data?.status === "computing";
   const n = data?.trades_replayed ?? 0;
   const overfit = data?.overfit_check;
   const isTrend = profile === "trend";
@@ -104,7 +114,7 @@ export default function BacktestPage() {
 
       {data && !ok && (
         <section className="rounded-2xl border border-yellow-900/70 bg-yellow-950/20 p-5">
-          <h2 className="mb-2 font-semibold text-yellow-200">Данных пока нет</h2>
+          <h2 className="mb-2 font-semibold text-yellow-200">{computing ? "Считается…" : "Данных пока нет"}</h2>
           <p className="text-sm text-yellow-100/70">{data.message || "Нет сделок с траекторией."}</p>
           {data.skipped_no_trajectory > 0 && (
             <p className="mt-2 text-xs text-yellow-100/50">

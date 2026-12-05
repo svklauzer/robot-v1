@@ -14,6 +14,7 @@ export default function DashboardPage() {
   const [orderbook, setOrderbook] = useState<any>(null);
   const [mlStats, setMlStats] = useState<any>(null);
   const [grid, setGrid] = useState<any>(null);
+  const [gridV2, setGridV2] = useState<any>(null);
   const [funding, setFunding] = useState<any>(null);
   const [loading, setLoading] = useState(false);
 
@@ -35,6 +36,8 @@ export default function DashboardPage() {
       apiGet("/ml/outcomes/stats").then(setMlStats).catch(() => setMlStats(null));
       // Три книги: Grid и Funding считаются раздельно — тянем их PnL отдельно, не валим дашборд
       apiGet("/grid/state").then(setGrid).catch(() => setGrid(null));
+      // (#ui-sync-2026-12-05) сетка v2 — свои боты; книга Grid = старая + v2
+      apiGet("/grid/v2/state").then(setGridV2).catch(() => setGridV2(null));
       apiGet("/funding-arb/summary").then(setFunding).catch(() => setFunding(null));
     } finally {
       setLoading(false);
@@ -83,7 +86,9 @@ export default function DashboardPage() {
   // фантомными филлами. Аналитика уже показывала честный, а главная — сырой:
   // два экрана давали два разных числа за один и тот же период.
   const trendPnl = Number(analytics?.total_net_pnl_honest_usdt ?? analytics?.total_net_pnl_usdt ?? 0);
-  const gridPnl = Number(grid?.realized_pnl_usdt ?? 0);
+  const gridLegacyPnl = Number(grid?.realized_pnl_usdt ?? 0);
+  const gridV2Pnl = Number(gridV2?.totals?.realized_usdt ?? 0);
+  const gridPnl = gridLegacyPnl + gridV2Pnl;
   const fundingPnl = Number(funding?.realized_pnl ?? 0);
   const totalPnl = trendPnl + gridPnl + fundingPnl;
 
@@ -135,10 +140,10 @@ export default function DashboardPage() {
             title="Grid"
             href="/grid"
             pnl={gridPnl}
-            off={!grid}
+            off={!grid && !gridV2}
             sub={
-              grid
-                ? `${grid?.active_cycles ?? 0} активных · ${grid?.closed_cycles ?? 0} закрыто`
+              grid || gridV2
+                ? `v2: ${gridV2?.bots?.length ?? 0} работает · ${gridV2?.totals?.closed ?? 0} закрыто (${fmt(gridV2Pnl, 2)}) · старая: ${fmt(gridLegacyPnl, 2)}`
                 : "движок выкл/нет данных"
             }
           />

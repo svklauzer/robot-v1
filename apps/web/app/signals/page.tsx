@@ -158,6 +158,10 @@ export default function SignalsPage() {
   // Два экрана давали два разных числа за один и тот же период — ровно то, что
   // чинили на главной 25.07 и не довели до журнала.
   const honestWinrate = summaryData?.winrate_honest ?? summaryData?.winrate;
+  const closedN = Number(summaryData?.closed_signals ?? stats.closed) || 0;
+  const avgPct = closedN ? (Number(summaryData?.total_result_pct ?? stats.totalPct) / closedN).toFixed(3) : "0.000";
+  const [view, setView] = useState<"table" | "cards">("table");
+  const [openId, setOpenId] = useState<number | null>(null);
   const honestNet = summaryData?.total_net_pnl_honest_usdt ?? summaryData?.total_net_pnl_usdt;
 
   return (
@@ -166,7 +170,7 @@ export default function SignalsPage() {
         <header className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
           <div>
             <h1 className="text-3xl font-bold text-emerald-300">
-              Signals Journal
+              Журнал сигналов
             </h1>
             <p className="text-sm text-emerald-100/70">
               Журнал сигналов, план сделки, результат закрытия и ручное управление
@@ -189,11 +193,13 @@ export default function SignalsPage() {
           <Card title="Сигналов" value={summaryData?.total_signals ?? stats.total} />
           <Card title="Активные" value={summaryData?.active_signals ?? stats.active} />
           <Card title="Закрыто" value={summaryData?.closed_signals ?? stats.closed} />
-          <Card title="Expired" value={summaryData?.expired_signals ?? stats.expired} />
-          <Card title="Rejected" value={summaryData?.rejected_signals ?? stats.rejected} />
+          <Card title="Истекло" value={summaryData?.expired_signals ?? stats.expired} />
+          <Card title="Отклонено" value={summaryData?.rejected_signals ?? stats.rejected} />
           <Card title="Winrate" value={`${honestWinrate ?? stats.winrate}%`} />
-          <Card title="Итог %" value={`${summaryData?.total_result_pct ?? stats.totalPct}%`} valueClass={numClass(summaryData?.total_result_pct ?? stats.totalPct)} />
-          <Card title="Net PnL" value={`${honestNet != null ? Number(honestNet).toFixed(2) : stats.totalNet} USDT`} valueClass={numClass(honestNet ?? stats.totalNet)} />
+          {/* (#ui-sync-2026-12-05) Сумма result_pct по сделкам (−588%) — число без
+              смысла: проценты разных номиналов не складываются. Показываем среднее. */}
+          <Card title="Средний результат" value={`${avgPct}%`} valueClass={numClass(avgPct)} />
+          <Card title="Чистый итог" value={`${honestNet != null ? Number(honestNet).toFixed(2) : stats.totalNet} USDT`} valueClass={numClass(honestNet ?? stats.totalNet)} />
         </section>
 
         <section className="rounded-2xl border border-emerald-900 bg-black/30 p-5">
@@ -203,35 +209,35 @@ export default function SignalsPage() {
 
           <div className="grid grid-cols-1 gap-3 md:grid-cols-4">
             <FilterSelect
-              label="Status"
+              label="Статус"
               value={statusFilter}
               onChange={setStatusFilter}
               options={["all", "published", "opened", "tp1", "breakeven", "closed", "expired", "rejected"]}
             />
 
             <FilterSelect
-              label="Side"
+              label="Сторона"
               value={sideFilter}
               onChange={setSideFilter}
               options={["all", "long", "short"]}
             />
 
             <FilterSelect
-              label="Grade"
+              label="Оценка"
               value={gradeFilter}
               onChange={setGradeFilter}
               options={["all", "A+", "A", "B", "C"]}
             />
 
             <FilterSelect
-              label="Public"
+              label="Публикация"
               value={publicFilter}
               onChange={setPublicFilter}
               options={["all", "public", "private"]}
             />
 
             <FilterSelect
-              label="Mode"
+              label="Режим"
               value={modeFilter}
               onChange={setModeFilter}
               options={["all", "scalp", "trend"]}
@@ -245,11 +251,70 @@ export default function SignalsPage() {
               Сигналы
             </h2>
 
-            <span className="text-xs text-emerald-100/50">
-              показано: {filtered.length} / {signals.length}
-            </span>
+            <div className="flex items-center gap-3">
+              <span className="text-xs text-emerald-100/50">
+                показано: {filtered.length} / {signals.length}
+              </span>
+              <div className="flex rounded-xl border border-emerald-800 p-0.5 text-xs">
+                {(["table", "cards"] as const).map((v) => (
+                  <button
+                    key={v}
+                    onClick={() => setView(v)}
+                    className={"rounded-lg px-3 py-1 " + (view === v ? "bg-emerald-500 font-semibold text-slate-950" : "text-emerald-100/70 hover:text-emerald-100")}
+                  >
+                    {v === "table" ? "Таблица" : "Карточки"}
+                  </button>
+                ))}
+              </div>
+            </div>
           </div>
 
+          {/* (#ui-sync-2026-12-05) Таблица по умолчанию: 100 карточек давали
+              страницу высотой ~40 000 px. Клик по строке раскрывает карточку. */}
+          {view === "table" && (
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[980px] text-left text-sm">
+                <thead className="text-xs uppercase text-emerald-100/40">
+                  <tr className="border-b border-emerald-950">
+                    <th className="py-2 pr-3">#</th>
+                    <th className="pr-3">Символ</th>
+                    <th className="pr-3">Режим</th>
+                    <th className="pr-3">Статус</th>
+                    <th className="pr-3 text-right">Вход</th>
+                    <th className="pr-3 text-right">Стоп</th>
+                    <th className="pr-3 text-right">TP1</th>
+                    <th className="pr-3 text-right">Результат</th>
+                    <th className="pr-3 text-right">Net, USDT</th>
+                    <th className="pr-3">Причина</th>
+                    <th>Создан</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {filtered.map((s) => (
+                    <SignalRow
+                      key={s.id}
+                      s={s}
+                      open={openId === s.id}
+                      onToggle={() => setOpenId(openId === s.id ? null : s.id)}
+                      card={
+                        <SignalCard
+                          signal={s}
+                          onTestPrice={testLifecyclePrice}
+                          onCancelSignal={cancelSignal}
+                          onCloseMarket={closeSignalMarket}
+                        />
+                      }
+                    />
+                  ))}
+                </tbody>
+              </table>
+              {filtered.length === 0 && (
+                <div className="p-8 text-center text-emerald-100/50">Сигналов по выбранным фильтрам нет</div>
+              )}
+            </div>
+          )}
+
+          {view === "cards" && (
           <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
             {filtered.map((s) => (
               <SignalCard
@@ -267,8 +332,39 @@ export default function SignalsPage() {
               </div>
             )}
           </div>
+          )}
         </section>
     </AppShell>
+  );
+}
+
+function SignalRow({ s, open, onToggle, card }: { s: SignalItem; open: boolean; onToggle: () => void; card: any }) {
+  const plan = s.plan || {};
+  const entry = plan?.lifecycle?.entry_price ?? (s.entry_zone ? (Number(s.entry_zone.from) + Number(s.entry_zone.to)) / 2 : null);
+  const mode = plan.trade_mode || String(plan.regime || "").replace("_candidate", "") || "—";
+  return (
+    <>
+      <tr onClick={onToggle} className={"cursor-pointer border-b border-emerald-950/60 hover:bg-emerald-950/30 " + (open ? "bg-emerald-950/40" : "")}>
+        <td className="py-2 pr-3 text-xs text-emerald-100/50">{s.id}</td>
+        <td className="pr-3 font-semibold text-emerald-100">
+          {s.symbol} <span className={s.side === "long" ? "text-emerald-300" : "text-red-300"}>{s.side === "long" ? "лонг" : "шорт"}</span>
+        </td>
+        <td className="pr-3 text-xs text-emerald-100/70">{mode}</td>
+        <td className="pr-3"><StatusBadge status={s.status} /></td>
+        <td className="pr-3 text-right tabular-nums">{fmt(entry, 4)}</td>
+        <td className="pr-3 text-right tabular-nums">{fmt(plan.initial_stop ?? s.stop_price, 4)}</td>
+        <td className="pr-3 text-right tabular-nums">{fmt(s.tp?.tp1, 4)}</td>
+        <td className={"pr-3 text-right tabular-nums " + numClass(s.result_pct)}>{s.status === "closed" ? `${fmt(s.result_pct, 3)}%` : "—"}</td>
+        <td className={"pr-3 text-right tabular-nums " + numClass(s.closed_net_pnl)}>{s.status === "closed" ? fmt(s.closed_net_pnl, 3) : "—"}</td>
+        <td className="pr-3 text-xs text-emerald-100/70">{s.closed_reason ? closeReasonLabel(s.closed_reason) : ""}</td>
+        <td className="whitespace-nowrap text-xs text-emerald-100/50">{s.created_at ? new Date(s.created_at).toLocaleString("ru-RU", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) : ""}</td>
+      </tr>
+      {open && (
+        <tr>
+          <td colSpan={11} className="py-3">{card}</td>
+        </tr>
+      )}
+    </>
   );
 }
 
@@ -832,4 +928,4 @@ function fmt(value: any, digits = 4) {
   if (Number.isNaN(n)) return String(value);
 
   return n.toFixed(digits).replace(/\.?0+$/, "");
-}
+}
