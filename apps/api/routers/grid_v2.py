@@ -66,3 +66,21 @@ def grid_v2_compare(symbols: str | None = None, days: float = 60.0, leverages: s
                 rep.pop("grids", None)
                 out["results"].append({"symbol": sym, **rep})
     return out
+
+
+@router.get("/robustness", dependencies=[Depends(require_owner_action)])
+def grid_v2_robustness(select: str = "BTC/USDT,ETH/USDT", holdout: str = "SOL/USDT",
+                       mode: str = "neutral", leverage: float = 1.0, days: float = 60.0):
+    """27 наборов параметров: выбор на первой половине select, проверка на второй
+    половине и на holdout. Ничего не меняет."""
+    from services import candle_store, grid_v2
+
+    sel, hold = _symbols(select), _symbols(holdout)
+    data = {}
+    for sym in sel + hold:
+        cs = candle_store.get(sym, tf="5m", days=min(max(days, 20.0), 120.0))
+        if len(cs) < 4000:
+            raise HTTPException(503, f"{sym}: мало свечей {len(cs)}")
+        data[sym] = cs
+    return grid_v2.robustness(data, select_symbols=sel, holdout_symbols=hold, mode=mode,
+                              leverage=min(max(leverage, 1.0), 20.0), **_fees())

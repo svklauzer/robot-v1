@@ -417,3 +417,67 @@ def walk_forward(candles: list, *, bar_minutes: int = 5, fit_hours: float = 168.
         "round_trips": sum(g["round_trips"] for g in out),
         "grids": out,
     }
+
+
+# ── устойчивость параметров: выбор на одном, проверка на другом ─────────────
+
+ROBUSTNESS_GRID = [dict(min_step_pct=st, range_quantile=rq, stop_buffer=sb)
+                   for st in (0.25, 0.5, 1.0) for rq in (0.05, 0.15, 0.3) for sb in (0.25, 0.5, 1.0)]
+
+
+def robustness(candles_by_symbol: dict, *, select_symbols: list, holdout_symbols: list,
+               mode: str = "neutral", leverage: float = 1.0, bar_minutes: int = 5,
+               fit_hours: float = 168.0, run_hours: float = 48.0, **fees) -> dict:
+    """Заранее заданная сетка из 27 наборов параметров. Лучший набор (по альфе)
+    выбирается ТОЛЬКО на первой половине времени select_symbols; потом его альфа
+    меряется на второй половине тех же символов и на holdout_symbols целиком.
+    Плюс ранговая связь «первая половина → вторая» по всем 27 наборам: около
+    нуля — выбор параметров ловит шум.
+    """
+    fit_n = int(fit_hours * 60 // bar_minutes)
+
+    def halves(cs):
+        mid = len(cs) // 2
+        return cs[:mid], cs[max(0, mid - fit_n):]
+
+    def alpha(cs, params):
+        rep = walk_forward(cs, mode=mode, leverage=leverage, bar_minutes=bar_minutes,
+                           fit_hours=fit_hours, run_hours=run_hours, **params, **fees)
+        ab = rep.get("alpha_beta") or {}
+        return ab.get("alpha_pct"), rep.get("mean_return_pct"), rep.get("grids_run")
+
+    rows = []
+    for params in ROBUSTNESS_GRID:
+        first, second = [], []
+        for sym in select_symbols:
+            a, b = halves(candles_by_symbol[sym])
+            first.append(alpha(a, params)[0])
+            second.append(alpha(b, params)[0])
+        f = [x for x in first if x is not None]
+        sc = [x for x in second if x is not None]
+        rows.append({"params": params, "alpha_first": round(sum(f) / len(f), 4) if f else None,
+                     "alpha_second": round(sum(sc) / len(sc), 4) if sc else None})
+    ok = [r for r in rows if r["alpha_first"] is not None and r["alpha_second"] is not None]
+
+    def ranks(v):
+        order = sorted(range(len(v)), key=lambda i: v[i])
+        rk = [0] * len(v)
+        for pos, i in enumerate(order):
+            rk[i] = pos
+        return rk
+    rho = None
+    if len(ok) >= 5:
+        r1, r2 = ranks([r["alpha_first"] for r in ok]), ranks([r["alpha_second"] for r in ok])
+        n = len(ok)
+        rho = round(1 - 6 * sum((a - b) ** 2 for a, b in zip(r1, r2)) / (n * (n * n - 1)), 3)
+    best = max(ok, key=lambda r: r["alpha_first"]) if ok else None
+    hold = {}
+    if best:
+        for sym in holdout_symbols:
+            a, m, n = alpha(candles_by_symbol[sym], best["params"])
+            hold[sym] = {"alpha_pct": a, "mean_return_pct": m, "grids_run": n}
+    return {"mode": mode, "leverage": leverage, "configs": len(rows),
+            "best_on_first_half": best, "holdout": hold,
+            "rank_corr_first_vs_second": rho,
+            "configs_positive_both_halves": sum(1 for r in ok if r["alpha_first"] > 0 and r["alpha_second"] > 0),
+            "all": rows}

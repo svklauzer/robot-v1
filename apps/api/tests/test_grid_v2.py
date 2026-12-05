@@ -137,3 +137,18 @@ def test_walk_forward_splits_grid_income_from_direction():
     ab = rep["alpha_beta"]
     assert ab["beta"] < 0 and ab["mean_underlying_pct"] < 0
     assert set(rep["grids"][0]) >= {"underlying_pct", "return_pct"}
+
+
+def test_robustness_selects_on_first_half_and_checks_holdout():
+    import math
+    def series(phase):
+        out = []
+        for i in range(5000):
+            p = 100 * (1 + 0.02 * math.sin(i / 15 + phase))
+            out.append([i * 300000, p, p * 1.001, p * 0.999, p, 1])
+        return out
+    data = {"A": series(0), "B": series(1), "C": series(2)}
+    rep = g.robustness(data, select_symbols=["A", "B"], holdout_symbols=["C"],
+                       fit_hours=24, run_hours=24)
+    assert rep["configs"] == 27 and rep["best_on_first_half"] is not None
+    assert "C" in rep["holdout"] and rep["holdout"]["C"]["grids_run"] > 0
