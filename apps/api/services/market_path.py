@@ -767,11 +767,16 @@ def backfill_signal_paths(db, *, limit: int | None = None) -> dict:
     window = float(getattr(settings, "ML_TRAIN_WINDOW_DAYS", 65.0))
     cutoff = datetime.now(timezone.utc) - timedelta(days=window)
     done = pending = 0
+    # сигналы моложе горизонта не трогаем: иначе каждый тик заново тянул бы
+    # свечи по всем свежим сигналам, не продвигаясь по истории
+    horizon_h = float(getattr(settings, "TP_REACH_PATH_HORIZON_HOURS", 48.0))
+    ripe = datetime.now(timezone.utc) - timedelta(hours=horizon_h)
     q = (db.query(Signal)
-         .filter(Signal.status.in_(("closed", "expired")), Signal.created_at >= cutoff)
+         .filter(Signal.status.in_(("closed", "expired")), Signal.created_at >= cutoff,
+                 Signal.created_at <= ripe)
          .order_by(Signal.created_at.desc()))
     for s in q.all():
-        if done >= limit:
+        if done + pending >= limit:
             break
         plan = dict(s.plan_json) if isinstance(s.plan_json, dict) else {}
         sp = plan.get("signal_path") if isinstance(plan.get("signal_path"), dict) else None

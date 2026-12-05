@@ -445,3 +445,18 @@ def test_signal_entry_report_splits_filled_and_not(db, monkeypatch):
     assert rep["trend"]["filled"]["all"]["box_1r_up_first"] == 0.0
     assert rep["trend"]["not_filled"]["all"]["box_1r_up_first"] == 1.0
     assert rep["trend"]["not_filled"]["all"]["plan_ev_r_taker"] > 0.5
+
+
+def test_signal_path_backfill_skips_signals_younger_than_the_horizon(db, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+
+    monkeypatch.setattr(settings, "TP_REACH_PATH_HORIZON_HOURS", 48.0, raising=False)
+    young, old = _closed(db), _closed(db)
+    young.created_at = datetime.now(timezone.utc) - timedelta(hours=2)
+    old.created_at = datetime.now(timezone.utc) - timedelta(hours=60)
+    db.flush()
+    seen = []
+    monkeypatch.setattr(mp, "collect_from_signal",
+                        lambda s, market=None: seen.append(s.id) or {"v": 1, "complete": True, "bars": []})
+    out = mp.backfill_signal_paths(db, limit=5)
+    assert seen == [old.id] and out["collected"] == 1
