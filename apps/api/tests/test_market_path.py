@@ -460,3 +460,20 @@ def test_signal_path_backfill_skips_signals_younger_than_the_horizon(db, monkeyp
                         lambda s, market=None: seen.append(s.id) or {"v": 1, "complete": True, "bars": []})
     out = mp.backfill_signal_paths(db, limit=5)
     assert seen == [old.id] and out["collected"] == 1
+
+
+def test_signal_direction_reports_same_bar_bias_and_sides(db, monkeypatch):
+    monkeypatch.setattr(settings, "ML_TRAIN_WINDOW_DAYS", 65.0, raising=False)
+    for i, bars in enumerate(([[1.2, -1.1, 0.0]], [[1.1, -0.2, 1.0]])):
+        s = _closed(db, days_ago=5 - i)
+        s.side = "long" if i else "short"
+        s.stop_price = 98.0 if i else 102.0
+        s.tp_json = {"tp1": 102.0, "tp2": 104.0} if i else {"tp1": 98.0, "tp2": 96.0}
+        s.plan_json = {**s.plan_json, "market_path": {
+            "v": mp.PATH_VERSION, "complete": True, "entry": 100.0,
+            "initial_stop": s.stop_price, "bars": bars}}
+    db.flush()
+    t = mp.signal_direction_report(db)["trend"]["all"]
+    assert t["box_1r_same_bar_both"] == 0.5
+    assert t["box_1r_up_first_by_side"]["long"]["up_first"] == 1.0
+    assert t["box_1r_up_first_by_side"]["short"]["up_first"] == 0.0

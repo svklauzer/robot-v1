@@ -668,15 +668,27 @@ def signal_direction_report(db) -> dict:
             continue
         geo = _trade_geometry(s)
         if geo:
+            side = "long" if str(s.side).lower() in ("long", "buy") else "short"
             by_eng.setdefault(_engine(str(plan.get("regime") or "")), []).append(
-                (geo, mp.get("bars") or []))
+                (geo, mp.get("bars") or [], side))
 
     def stats(rows: list) -> dict:
         if not rows:
             return {"n": 0}
-        box = [first_touch(b, 1.0) for _g, b in rows]
+        box = [first_touch(b, 1.0) for _g, b, _s in rows]
+        # (#direction-bias-check-2026-12-05) насколько «−1R первым» создано
+        # консервативным правилом: свеча касания задела и +1R, и −1R
+        same_bar = 0
+        for _g, b, _s in rows:
+            for u, d, _c in b:
+                if d <= -1.0 or u >= 1.0:
+                    same_bar += int(d <= -1.0 and u >= 1.0)
+                    break
+        sides = {}
+        for (_g, _b, sd), t in zip(rows, box):
+            sides.setdefault(sd, []).append(t)
         inv = []
-        for (st, d1, _d2, cost), bars in rows:
+        for (st, d1, _d2, cost), bars, _sd in rows:
             r1 = d1 / st
             t = first_touch(bars, r1)
             if t == "up":
@@ -691,6 +703,9 @@ def signal_direction_report(db) -> dict:
                 "box_1r_up_first": round(box.count("up") / n, 4),
                 "box_1r_down_first": round(box.count("down") / n, 4),
                 "box_1r_unresolved": round(box.count("none") / n, 4),
+                "box_1r_same_bar_both": round(same_bar / n, 4),
+                "box_1r_up_first_by_side": {k: {"n": len(v), "up_first": round(v.count("up") / len(v), 4)}
+                                            for k, v in sorted(sides.items())},
                 "inverse_trade_r": round(sum(inv) / n, 4)}
 
     out = {}
