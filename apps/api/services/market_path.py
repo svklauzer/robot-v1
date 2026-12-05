@@ -630,3 +630,71 @@ def pullback_entry_report(db, *, engine: str = "trend",
             res["robust"] = all((res[k]["per_signal_r"] or 0) > 0 for k in ("first_half", "second_half"))
             out["pullback"][f"q{q}_wait{w}bars"] = res
     return out
+
+
+# ── есть ли у сигнала направление (#signal-direction-2026-12-05) ────────────
+
+def first_touch(bars: list, up_r: float, down_r: float = -1.0) -> str:
+    """Что раньше: +up_r или down_r (в одной свече — down, консервативно)."""
+    for u, d, _ in bars:
+        if d <= down_r:
+            return "down"
+        if u >= up_r:
+            return "up"
+    return "none"
+
+
+def signal_direction_report(db) -> dict:
+    """Предсказывает ли сигнал направление — по каждому движку, по половинам.
+
+    box_1r: что раньше, +1R или −1R исходного стопа. Без умения угадывать
+    направление доля «+1R первым» ≈ 0.5; заметно ниже 0.5 в обеих половинах —
+    сигнал входит в конце движения, и цена чаще идёт против него.
+    inverse_trade: обратная сделка на тех же ценах — цель на нашем стопе, стоп
+    на нашем TP1, издержки круга. Это диагностика, а не торговое правило:
+    плюс в обеих половинах значит, что сигнал запаздывает, и чинить надо вход,
+    а не разворачивать его вслепую.
+    """
+    from models.signal import Signal
+
+    window = float(getattr(settings, "ML_TRAIN_WINDOW_DAYS", 65.0))
+    cutoff = datetime.now(timezone.utc) - timedelta(days=window)
+    by_eng: dict[str, list] = {}
+    for s in (db.query(Signal).filter(Signal.status == "closed", Signal.closed_at >= cutoff)
+              .order_by(Signal.closed_at.asc()).all()):
+        plan = s.plan_json if isinstance(s.plan_json, dict) else {}
+        mp = plan.get("market_path") if isinstance(plan.get("market_path"), dict) else None
+        if not mp or not mp.get("complete"):
+            continue
+        geo = _trade_geometry(s)
+        if geo:
+            by_eng.setdefault(_engine(str(plan.get("regime") or "")), []).append(
+                (geo, mp.get("bars") or []))
+
+    def stats(rows: list) -> dict:
+        if not rows:
+            return {"n": 0}
+        box = [first_touch(b, 1.0) for _g, b in rows]
+        inv = []
+        for (st, d1, _d2, cost), bars in rows:
+            r1 = d1 / st
+            t = first_touch(bars, r1)
+            if t == "up":
+                res = -1.0
+            elif t == "down":
+                res = 1.0 / r1
+            else:
+                res = -(bars[-1][2] if bars else 0.0) / r1
+            inv.append(res - cost / d1)
+        n = len(rows)
+        return {"n": n,
+                "box_1r_up_first": round(box.count("up") / n, 4),
+                "box_1r_down_first": round(box.count("down") / n, 4),
+                "box_1r_unresolved": round(box.count("none") / n, 4),
+                "inverse_trade_r": round(sum(inv) / n, 4)}
+
+    out = {}
+    for eng, rows in sorted(by_eng.items()):
+        h = len(rows) // 2
+        out[eng] = {"all": stats(rows), "first_half": stats(rows[:h]), "second_half": stats(rows[h:])}
+    return out

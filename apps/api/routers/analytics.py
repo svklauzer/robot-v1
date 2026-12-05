@@ -339,6 +339,20 @@ def analytics_stop_width_market(engine: str = "trend"):
         db.close()
 
 
+@router.get("/signal-direction", dependencies=[Depends(require_owner_action)])
+def analytics_signal_direction():
+    """(#signal-direction-2026-12-05) Угадывает ли сигнал направление: что раньше,
+    +1R или −1R, и обратная сделка на тех же ценах — по движкам и половинам.
+    Диагностика; ничего не меняет."""
+    from services.market_path import signal_direction_report
+
+    db = SessionLocal()
+    try:
+        return signal_direction_report(db)
+    finally:
+        db.close()
+
+
 @router.get("/pullback-entry", dependencies=[Depends(require_owner_action)])
 def analytics_pullback_entry(engine: str = "trend"):
     """(#pullback-entry-2026-12-05) Лимит на откате 0.25/0.5 исходного R

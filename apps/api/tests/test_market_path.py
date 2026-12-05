@@ -384,3 +384,20 @@ def test_pullback_entry_report_on_db(db, monkeypatch):
     assert pb["first_half"]["fill_rate"] == 1.0
     # тот же ход, риск вдвое меньше: TP2 = (2 + 0.5) / 0.5 = 5R против 2R
     assert pb["first_half"]["per_fill_r"] > base + 2.5 and pb["robust"] is True
+
+
+def test_signal_direction_report(db, monkeypatch):
+    monkeypatch.setattr(settings, "ML_TRAIN_WINDOW_DAYS", 65.0, raising=False)
+    assert mp.first_touch([[0.5, -0.5, 0], [1.2, -1.1, 0]], 1.0) == "down"   # одна свеча — стоп
+    assert mp.first_touch([[1.1, -0.2, 1.0]], 1.0) == "up"
+    for i in range(4):                       # все четыре — к стопу
+        s = _closed(db, days_ago=10 - i)
+        s.tp_json = {"tp1": 101.0, "tp2": 104.0}          # TP1 = 0.5R
+        s.plan_json = {**s.plan_json, "market_path": {
+            "v": mp.PATH_VERSION, "complete": True, "entry": 100.0, "initial_stop": 98.0,
+            "bars": [[0.2, -0.5, -0.4], [0.1, -1.0, -1.0]]}}
+    db.flush()
+    t = mp.signal_direction_report(db)["trend"]["all"]
+    assert t["n"] == 4 and t["box_1r_down_first"] == 1.0
+    # обратная сделка: цель = наш стоп (2%), её стоп = наш TP1 (1%) → +2R минус круг
+    assert t["inverse_trade_r"] == pytest.approx(2.0 - 0.1, abs=0.1)
