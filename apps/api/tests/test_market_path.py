@@ -401,3 +401,47 @@ def test_signal_direction_report(db, monkeypatch):
     assert t["n"] == 4 and t["box_1r_down_first"] == 1.0
     # обратная сделка: цель = наш стоп (2%), её стоп = наш TP1 (1%) → +2R минус круг
     assert t["inverse_trade_r"] == pytest.approx(2.0 - 0.1, abs=0.1)
+
+
+class _Mkt:
+    def __init__(self, candles):
+        self.candles = candles
+
+    def ohlcv_since(self, symbol, tf, since, limit):
+        return [c for c in self.candles if c[0] >= since][:limit]
+
+
+def test_signal_path_enters_at_the_open_after_the_signal(db, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+
+    monkeypatch.setattr(settings, "TP_REACH_PATH_HORIZON_HOURS", 1.0, raising=False)
+    s = _closed(db)
+    s.status = "expired"
+    s.created_at = datetime.now(timezone.utc) - timedelta(hours=3)
+    t0 = (int(s.created_at.timestamp() * 1000) // mp.BAR_MS + 1) * mp.BAR_MS
+    candles = [[t0, 101.0, 102.0, 100.5, 101.5, 1], [t0 + mp.BAR_MS, 101.5, 103.0, 101.0, 102.8, 1]]
+    path = mp.collect_from_signal(s, market=_Mkt(candles))
+    assert path["entry"] == 101.0 and path["complete"]
+    assert path["bars"][0] == [pytest.approx(1 / 3, abs=1e-3), pytest.approx(-1 / 6, abs=1e-3),
+                               pytest.approx(0.5 / 3, abs=1e-3)]
+    # открытие уже за стопом — пути нет
+    s2 = _closed(db)
+    s2.created_at = s.created_at
+    bad = mp.collect_from_signal(s2, market=_Mkt([[t0, 97.0, 98, 96, 97, 1]]))
+    assert bad["error"] == "open_beyond_stop"
+
+
+def test_signal_entry_report_splits_filled_and_not(db, monkeypatch):
+    monkeypatch.setattr(settings, "ML_TRAIN_WINDOW_DAYS", 65.0, raising=False)
+    monkeypatch.setattr(settings, "POST_TP1_LOCK_FRAC", 1.0, raising=False)
+    for i in range(4):
+        s = _closed(db)
+        s.status = "closed" if i % 2 else "expired"
+        s.plan_json = {**s.plan_json, "signal_path": {
+            "v": 1, "complete": True, "entry": 100.0, "initial_stop": 98.0,
+            "bars": [[0.1, -1.0, -1.0]] if i % 2 else [[2.1, -0.1, 2.0]]}}
+    db.flush()
+    rep = mp.signal_entry_report(db)
+    assert rep["trend"]["filled"]["all"]["box_1r_up_first"] == 0.0
+    assert rep["trend"]["not_filled"]["all"]["box_1r_up_first"] == 1.0
+    assert rep["trend"]["not_filled"]["all"]["plan_ev_r_taker"] > 0.5

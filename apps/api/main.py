@@ -302,6 +302,9 @@ async def background_robot_loop():
                             from services import market_path as _market_path
 
                             _paths = _market_path.backfill(db)
+                            # (#signal-path-2026-12-05) ход от момента сигнала,
+                            # включая истёкшие: отделить сигнал от исполнения
+                            _paths["signal_paths"] = _market_path.backfill_signal_paths(db)
                         except Exception as _exc:  # noqa: BLE001 — не ронять цикл
                             _paths = {"error": str(_exc)[:200]}
                         db.commit()

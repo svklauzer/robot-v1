@@ -339,6 +339,20 @@ def analytics_stop_width_market(engine: str = "trend"):
         db.close()
 
 
+@router.get("/signal-entry", dependencies=[Depends(require_owner_action)])
+def analytics_signal_entry():
+    """(#signal-path-2026-12-05) Исполненные и неисполненные сигналы — ход цены
+    от момента сигнала: видит ли сигнал направление, или лимит набирает
+    проигравших. Ничего не меняет."""
+    from services.market_path import signal_entry_report
+
+    db = SessionLocal()
+    try:
+        return signal_entry_report(db)
+    finally:
+        db.close()
+
+
 @router.get("/signal-direction", dependencies=[Depends(require_owner_action)])
 def analytics_signal_direction():
     """(#signal-direction-2026-12-05) Угадывает ли сигнал направление: что раньше,

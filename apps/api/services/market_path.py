@@ -698,3 +698,158 @@ def signal_direction_report(db) -> dict:
         h = len(rows) // 2
         out[eng] = {"all": stats(rows), "first_half": stats(rows[:h]), "second_half": stats(rows[h:])}
     return out
+
+
+# ── ход цены от момента СИГНАЛА (#signal-path-2026-12-05) ───────────────────
+#
+# Траектории выше начинаются с исполнения лимита. Если исполнение само выбирает
+# плохие сделки (лимит берёт тех, к кому цена пришла против нас, а убежавшие
+# сигналы истекают неисполненными), то «сигнал против рынка» — свойство входа,
+# а не сигнала. Отличить можно только по ВСЕМ сигналам, включая истёкшие: вход
+# по рынку на открытии первой свечи после публикации, те же стоп и цели.
+
+SIGNAL_PATH_VERSION = 1
+
+
+def collect_from_signal(signal, market=None) -> dict | None:
+    stop = initial_stop(signal)
+    created = signal.created_at
+    if not stop or created is None:
+        return {"v": SIGNAL_PATH_VERSION, "complete": False, "error": "no_stop_or_time", "attempts": 3}
+    if created.tzinfo is None:
+        created = created.replace(tzinfo=timezone.utc)
+    horizon_h = float(getattr(settings, "TP_REACH_PATH_HORIZON_HOURS", 48.0))
+    start_ms = (int(created.timestamp() * 1000) // BAR_MS + 1) * BAR_MS
+    end_ms = start_ms + int(horizon_h * 3600 * 1000)
+    now_ms = int(time.time() * 1000)
+    if market is None:
+        from services.market_data import MarketDataService
+
+        market = MarketDataService(exchange=getattr(signal, "exchange", None))
+    candles: list = []
+    since = start_ms
+    entry = None
+    while since < min(end_ms, now_ms):
+        batch = market.ohlcv_since(signal.symbol, TIMEFRAME, since, _FETCH_LIMIT) or []
+        batch = [c for c in batch if start_ms <= int(c[0]) < end_ms]
+        if not batch:
+            break
+        candles.extend(batch)
+        since = int(batch[-1][0]) + BAR_MS
+        entry = float(candles[0][1])
+        is_long = str(signal.side).lower() in ("long", "buy")
+        if (is_long and entry <= stop) or (not is_long and entry >= stop):
+            return {"v": SIGNAL_PATH_VERSION, "complete": False, "error": "open_beyond_stop", "attempts": 3}
+        bars = build_path(side=signal.side, entry=entry, stop=stop, candles=candles)
+        if bars and bars[-1][1] <= -1.0:
+            break
+    if entry is None:
+        if now_ms < end_ms:
+            return None
+        return {"v": SIGNAL_PATH_VERSION, "complete": False, "error": "no_candles"}
+    bars = build_path(side=signal.side, entry=entry, stop=stop, candles=candles)
+    stopped = bool(bars) and bars[-1][1] <= -1.0
+    if not stopped and now_ms < end_ms:
+        return None
+    return {"v": SIGNAL_PATH_VERSION, "tf": TIMEFRAME, "entry": entry, "initial_stop": round(stop, 10),
+            "stopped": stopped, "complete": bool(bars), "bars": bars}
+
+
+def backfill_signal_paths(db, *, limit: int | None = None) -> dict:
+    """Траектории от сигнала для закрытых и истёкших сигналов окна."""
+    if not bool(getattr(settings, "TP_REACH_PATH_ENABLED", True)):
+        return {"collected": 0, "skipped": "disabled"}
+    from models.signal import Signal
+
+    limit = int(limit if limit is not None else getattr(settings, "TP_REACH_PATH_SIGNAL_PER_TICK", 5))
+    if limit <= 0:
+        return {"collected": 0}
+    window = float(getattr(settings, "ML_TRAIN_WINDOW_DAYS", 65.0))
+    cutoff = datetime.now(timezone.utc) - timedelta(days=window)
+    done = pending = 0
+    q = (db.query(Signal)
+         .filter(Signal.status.in_(("closed", "expired")), Signal.created_at >= cutoff)
+         .order_by(Signal.created_at.desc()))
+    for s in q.all():
+        if done >= limit:
+            break
+        plan = dict(s.plan_json) if isinstance(s.plan_json, dict) else {}
+        sp = plan.get("signal_path") if isinstance(plan.get("signal_path"), dict) else None
+        if sp and (sp.get("complete") or int(sp.get("attempts", 0)) >= 3):
+            continue
+        try:
+            path = collect_from_signal(s)
+        except Exception as exc:  # noqa: BLE001
+            path = {"v": SIGNAL_PATH_VERSION, "complete": False, "error": str(exc)[:200],
+                    "attempts": int((sp or {}).get("attempts", 0)) + 1}
+        if path is None:
+            pending += 1
+            continue
+        if not path.get("complete"):
+            path["attempts"] = max(int(path.get("attempts", 0)), int((sp or {}).get("attempts", 0)) + 1)
+        plan["signal_path"] = path
+        s.plan_json = plan
+        done += 1
+    if done:
+        db.flush()
+    return {"collected": done, "pending_horizon": pending}
+
+
+def signal_entry_report(db) -> dict:
+    """Исполненные против неисполненных — от момента сигнала, по движкам.
+
+    Для каждой группы: доля «+1R раньше −1R» и ожидание плана (стоп → TP1 →
+    замок → TP2) при входе по рынку в момент сигнала, издержки тейкера, по
+    половинам. Если у неисполненных доля заметно выше, чем у исполненных, —
+    сигнал видит направление, а лимит набирает проигравших.
+    """
+    from models.signal import Signal
+
+    window = float(getattr(settings, "ML_TRAIN_WINDOW_DAYS", 65.0))
+    cutoff = datetime.now(timezone.utc) - timedelta(days=window)
+    frac = min(max(float(getattr(settings, "POST_TP1_LOCK_FRAC", 0.0) or 0.0), 0.0), 1.0)
+    fee = float(getattr(settings, "FUTURES_TAKER_FEE", 0.0005))
+    cost_pct = (fee * 2 + float(getattr(settings, "SLIPPAGE_BUFFER_PCT", 0.0))) * 100
+    groups: dict[tuple[str, str], list] = {}
+    pending = {"collected": 0, "missing": 0}
+    for s in (db.query(Signal).filter(Signal.status.in_(("closed", "expired")),
+                                      Signal.created_at >= cutoff)
+              .order_by(Signal.created_at.asc()).all()):
+        plan = s.plan_json if isinstance(s.plan_json, dict) else {}
+        sp = plan.get("signal_path") if isinstance(plan.get("signal_path"), dict) else None
+        if not sp or not sp.get("complete"):
+            pending["missing"] += 1
+            continue
+        pending["collected"] += 1
+        entry, stop = float(sp.get("entry") or 0), float(sp.get("initial_stop") or 0)
+        tp = s.tp_json if isinstance(s.tp_json, dict) else {}
+        try:
+            tp1, tp2 = float(tp.get("tp1")), float(tp.get("tp2"))
+        except (TypeError, ValueError):
+            continue
+        sign = 1.0 if str(s.side).lower() in ("long", "buy") else -1.0
+        risk = abs(entry - stop)
+        if entry <= 0 or risk <= 0:
+            continue
+        r1, r2 = sign * (tp1 - entry) / risk, sign * (tp2 - entry) / risk
+        if r1 <= 0 or r2 <= r1:
+            continue   # на открытии цель уже пройдена — входа по плану нет
+        bars = sp.get("bars") or []
+        ev = simulate(bars, r1=r1, r2=r2, lock_r=frac * r1, cost_r=cost_pct / (risk / entry * 100))
+        fill = "filled" if s.status == "closed" else "not_filled"
+        eng = _engine(str(plan.get("regime") or ""))
+        groups.setdefault((eng, fill), []).append((first_touch(bars, 1.0), ev))
+
+    def stats(rows):
+        if not rows:
+            return {"n": 0}
+        n = len(rows)
+        return {"n": n, "box_1r_up_first": round(sum(1 for t, _ in rows if t == "up") / n, 4),
+                "plan_ev_r_taker": round(sum(e for _, e in rows) / n, 4)}
+
+    out: dict = {"signal_paths": pending}
+    for (eng, fill), rows in sorted(groups.items()):
+        h = len(rows) // 2
+        out.setdefault(eng, {})[fill] = {"all": stats(rows), "first_half": stats(rows[:h]),
+                                         "second_half": stats(rows[h:])}
+    return out

@@ -432,6 +432,8 @@ class Settings(BaseSettings):
     # 99% сделок закрываются за 45 ч (выгрузка 12.06–04.12, медиана 1.8 ч)
     TP_REACH_PATH_HORIZON_HOURS: float = 48.0
     TP_REACH_PATH_BACKFILL_PER_TICK: int = 3
+    # (#signal-path-2026-12-05) ход цены от момента сигнала (и для истёкших)
+    TP_REACH_PATH_SIGNAL_PER_TICK: int = 5
     # TP2 — не дальше уровня, который рынок даёт (только подтягивает цель).
     # Тренд: динамический TP2 до 6R, 01–04.12 медиана 6.9% — не дошла ни одна.
     TP2_MARKET_CAP_MODE: str = "enforce"
