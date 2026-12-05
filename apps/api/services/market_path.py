@@ -538,3 +538,95 @@ def entry_slices_report(db, *, engine: str = "trend", min_bucket: int = 15) -> d
         [f"{grp}.{k}.{b}" for grp in ("categorical", "terciles") for k, d in out[grp].items()
          for b, v in d.items() if isinstance(v, dict) and v.get("robust")])
     return out
+
+
+# ── вход на откате (#pullback-entry-2026-12-05) ─────────────────────────────
+
+def pullback_path(bars: list, q: float, wait_bars: int) -> list | None:
+    """Траектория для лимита на откате в q исходных R (0 < q < 1).
+
+    Лимит ждёт wait_bars свечей; не исполнен — None (сделки нет). Стоп, TP1 и
+    TP2 на тех же ценах, новый риск = 1 − q; значения в R нового риска:
+    x' = (x + q) / (1 − q). Свеча исполнения консервативна: её максимум
+    отброшен (мог быть до исполнения), минимум ниже стопа — стоп.
+    """
+    if not 0 < q < 1:
+        raise ValueError("q must be in (0, 1)")
+    k = 1.0 - q
+    conv = lambda x: (x + q) / k  # noqa: E731
+    for i, (up, down, close) in enumerate(bars[: max(1, int(wait_bars))]):
+        if down <= -q:
+            first = [conv(close), conv(down), conv(close)]
+            out = [first]
+            if first[1] <= -1.0:
+                return out
+            for u, d, c in bars[i + 1:]:
+                out.append([conv(u), conv(d), conv(c)])
+                if out[-1][1] <= -1.0:
+                    break
+            return out
+    return None
+
+
+def pullback_entry_report(db, *, engine: str = "trend",
+                          qs: tuple = (0.25, 0.5), waits: tuple = (12, 48)) -> dict:
+    """Лимит на откате вместо входа по сигналу — на ходе цены (модель).
+
+    Мотив из данных, а не из подгонки: 56% трендовых входов выбиваются стопом
+    до TP1, и стоп уже исходного только хуже — цена обычно откатывает больше
+    чем на половину стопа. Если после отката она чаще идёт к цели, лимит на
+    откате берёт тот же ход с меньшим риском. Сетка мала (q × ожидание);
+    per_signal — на сигнал (неисполненный = 0), per_fill — на исполненный.
+    """
+    from models.signal import Signal
+
+    window = float(getattr(settings, "ML_TRAIN_WINDOW_DAYS", 65.0))
+    cutoff = datetime.now(timezone.utc) - timedelta(days=window)
+    frac = min(max(float(getattr(settings, "POST_TP1_LOCK_FRAC", 0.0) or 0.0), 0.0), 1.0)
+    share = (float(getattr(settings, "TP1_PARTIAL_CLOSE_SHARE", 0.5))
+             if bool(getattr(settings, "TP1_PARTIAL_ENABLED", False)) else 0.0)
+    rows = []
+    for s in (db.query(Signal).filter(Signal.status == "closed", Signal.closed_at >= cutoff)
+              .order_by(Signal.closed_at.asc()).all()):
+        plan = s.plan_json if isinstance(s.plan_json, dict) else {}
+        mp = plan.get("market_path") if isinstance(plan.get("market_path"), dict) else None
+        if not mp or not mp.get("complete") or _engine(str(plan.get("regime") or "")) != engine:
+            continue
+        geo = _trade_geometry(s)
+        if geo:
+            rows.append((geo, mp.get("bars") or []))
+    h = len(rows) // 2
+    m = lambda v: round(sum(v) / len(v), 4) if v else None  # noqa: E731
+
+    def run(q, wait):
+        sig, fills = [], []
+        for (st, d1, d2, cost), bars in rows:
+            if q == 0:
+                r = simulate(bars, r1=d1 / st, r2=d2 / st, lock_r=frac * d1 / st,
+                             partial_share=share, cost_r=cost / st)
+                sig.append(r); fills.append(r)
+                continue
+            pb = pullback_path(bars, q, wait)
+            if pb is None:
+                sig.append(0.0); fills.append(None)
+                continue
+            k = 1.0 - q
+            r1, r2 = (d1 / st + q) / k, (d2 / st + q) / k
+            r = simulate(pb, r1=r1, r2=r2, lock_r=frac * r1, partial_share=share,
+                         cost_r=cost / (st * k))
+            sig.append(r); fills.append(r)
+
+        def half(a, b):
+            f = [x for x in fills[a:b] if x is not None]
+            return {"n": b - a, "fill_rate": round(len(f) / (b - a), 4) if b > a else None,
+                    "per_signal_r": m(sig[a:b]), "per_fill_r": m(f)}
+        return {"first_half": half(0, h), "second_half": half(h, len(rows))}
+
+    out = {"engine": engine, "trades": len(rows), "lock_frac": frac,
+           "baseline_signal_entry": run(0, 0), "pullback": {}}
+    for q in qs:
+        for w in waits:
+            res = run(float(q), int(w))
+            res["robust"] = all((res[k]["per_signal_r"] or 0) > 0 for k in ("first_half", "second_half"))
+            out["pullback"][f"q{q}_wait{w}bars"] = res
+    return out

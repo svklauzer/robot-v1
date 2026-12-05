@@ -339,6 +339,20 @@ def analytics_stop_width_market(engine: str = "trend"):
         db.close()
 
 
+@router.get("/pullback-entry", dependencies=[Depends(require_owner_action)])
+def analytics_pullback_entry(engine: str = "trend"):
+    """(#pullback-entry-2026-12-05) Лимит на откате 0.25/0.5 исходного R
+    (ожидание 1 ч / 4 ч) вместо входа по сигналу — на ходе цены, по половинам.
+    Ничего не меняет."""
+    from services.market_path import pullback_entry_report
+
+    db = SessionLocal()
+    try:
+        return pullback_entry_report(db, engine=engine)
+    finally:
+        db.close()
+
+
 @router.get("/entry-slices", dependencies=[Depends(require_owner_action)])
 def analytics_entry_slices(engine: str = "trend", min_bucket: int = 15):
     """(#entry-slices-2026-12-05) Где у входа движка есть плюс: срезы по

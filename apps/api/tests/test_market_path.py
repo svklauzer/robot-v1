@@ -354,3 +354,33 @@ def test_entry_slices_cuts_come_from_the_first_half_only(db, monkeypatch):
     assert side["long"]["robust"] is True and side["short"]["robust"] is False
     assert side["long"]["first_half"]["n"] == 10 and side["long"]["second_half"]["n"] == 10
     assert "categorical.side.long" in rep["robust_slices"]
+
+
+def test_pullback_path_rescales_to_the_smaller_risk():
+    bars = [[0.2, -0.1, 0.1], [0.3, -0.6, -0.4], [1.5, -0.2, 1.4]]
+    pb = mp.pullback_path(bars, 0.5, 12)
+    # исполнение на второй свече; её максимум отброшен; −0.6 → −0.2, 1.5 → 4.0
+    assert pb[0] == pytest.approx([0.2, -0.2, 0.2])
+    assert pb[1] == pytest.approx([4.0, 0.6, 3.8])
+    assert mp.pullback_path(bars, 0.5, 1) is None          # не дождались отката
+    assert mp.pullback_path([[0.1, -1.2, -1.0]], 0.5, 12)[0][1] <= -1.0  # стоп в свече исполнения
+
+
+def test_pullback_entry_report_on_db(db, monkeypatch):
+    monkeypatch.setattr(settings, "ML_TRAIN_WINDOW_DAYS", 65.0, raising=False)
+    monkeypatch.setattr(settings, "POST_TP1_LOCK_FRAC", 1.0, raising=False)
+    monkeypatch.setattr(settings, "TP1_PARTIAL_ENABLED", False, raising=False)
+    # сигнал: откат на −0.6R, затем ход к TP2 (2R). TP1 = 1R.
+    for i in range(4):
+        s = _closed(db, days_ago=10 - i)
+        s.tp_json = {"tp1": 102.0, "tp2": 104.0}
+        s.plan_json = {**s.plan_json, "market_path": {
+            "v": mp.PATH_VERSION, "complete": True, "entry": 100.0, "initial_stop": 98.0,
+            "bars": [[0.1, -0.6, -0.5], [0.5, -0.3, 0.4], [2.2, 0.6, 2.1]]}}
+    db.flush()
+    rep = mp.pullback_entry_report(db, engine="trend")
+    base = rep["baseline_signal_entry"]["first_half"]["per_signal_r"]
+    pb = rep["pullback"]["q0.5_wait12bars"]
+    assert pb["first_half"]["fill_rate"] == 1.0
+    # тот же ход, риск вдвое меньше: TP2 = (2 + 0.5) / 0.5 = 5R против 2R
+    assert pb["first_half"]["per_fill_r"] > base + 2.5 and pb["robust"] is True
