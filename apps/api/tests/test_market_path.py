@@ -486,6 +486,7 @@ def test_blocked_outcomes_counts_what_the_blocked_short_would_have_done(db):
     from models.intelligence_event import IntelligenceEvent
 
     ts = datetime.now(timezone.utc) - timedelta(hours=3)
+    ts = datetime.fromtimestamp(int(ts.timestamp()) // 900 * 900, tz=timezone.utc)  # начало 15 мин
     db.add(IntelligenceEvent(symbol="X/USDT", status="rejected", decision="target_below_stop",
                              action="short", created_at=ts,
                              payload_json={"entry": 100.0, "stop": 101.5, "tp1": 98.8}))
@@ -542,3 +543,22 @@ def test_ladder_variants_report_on_db(db, monkeypatch):
     db.flush()
     v = mp.ladder_variants_report(db, engine="trend")["variants"]
     assert v["current"]["ev_r"] < v["trail_after_tp1_2R"]["ev_r"]     # TP2 2R против раннера 4.6R
+
+
+def test_breadth_counts_other_symbols_on_the_same_side(db, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    from models.intelligence_event import IntelligenceEvent
+
+    monkeypatch.setattr(settings, "ML_TRAIN_WINDOW_DAYS", 65.0, raising=False)
+    now = datetime.now(timezone.utc)
+    for sym in ("A/USDT", "B/USDT", "B/USDT", "X/USDT"):
+        db.add(IntelligenceEvent(symbol=sym, status="blocked", action="long",
+                                 created_at=now - timedelta(minutes=10)))
+    db.add(IntelligenceEvent(symbol="C/USDT", status="blocked", action="short",
+                             created_at=now - timedelta(minutes=10)))
+    db.add(IntelligenceEvent(symbol="D/USDT", status="blocked", action="long",
+                             created_at=now - timedelta(hours=2)))       # вне окна
+    db.flush()
+    idx = mp._breadth_index(db, now - timedelta(days=1))
+    assert mp.breadth_at(idx, "long", now.timestamp(), "X/USDT") == 2      # A, B — без себя
+    assert mp.breadth_at(idx, "short", now.timestamp(), "X/USDT") == 1

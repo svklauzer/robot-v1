@@ -1107,3 +1107,91 @@ def ladder_variants_report(db, *, engine: str = "trend") -> dict:
                                  "median_r": round(srt[len(srt) // 2], 4) if srt else None,
                                  "best_5pct_r": m(srt[-max(1, len(srt) // 20):])}
     return out
+
+
+# ── ширина рынка на входе (#breadth-2026-12-05) ─────────────────────────────
+
+def _breadth_index(db, since):
+    """{side: [(ts, symbol)], отсортировано} — кандидаты в сторону по всем символам."""
+    from models.intelligence_event import IntelligenceEvent
+
+    idx: dict[str, list] = {"long": [], "short": []}
+    q = (db.query(IntelligenceEvent.created_at, IntelligenceEvent.symbol, IntelligenceEvent.action)
+         .filter(IntelligenceEvent.created_at >= since,
+                 IntelligenceEvent.action.in_(("long", "short"))))
+    for ts, sym, act in q.all():
+        if ts is None:
+            continue
+        if ts.tzinfo is None:
+            ts = ts.replace(tzinfo=timezone.utc)
+        idx[act].append((ts.timestamp(), sym))
+    for v in idx.values():
+        v.sort()
+    return idx
+
+
+def breadth_at(idx: dict, side: str, ts: float, symbol: str, window_sec: float = 1800.0) -> int:
+    """Сколько ДРУГИХ символов система хотела торговать в ту же сторону за окно до ts."""
+    import bisect
+
+    v = idx.get(side) or []
+    lo = bisect.bisect_left(v, (ts - window_sec, ""))
+    hi = bisect.bisect_right(v, (ts, "\uffff"))
+    return len({s for _t, s in v[lo:hi] if s != symbol})
+
+
+def breadth_report(db, *, engine: str = "trend", window_min: float = 30.0) -> dict:
+    """Результат входа по ширине рынка: сколько других символов в ту же сторону.
+
+    Гипотеза: тренд рынка (как обвал 03–05.12: все 15 символов в шорт) отличается
+    от пилы боковика тем, что движется весь рынок, а не один символ. Пороги
+    терцилей — из первой половины, проверка на второй; журнал и модель.
+    """
+    from models.signal import Signal
+
+    window = float(getattr(settings, "ML_TRAIN_WINDOW_DAYS", 65.0))
+    cutoff = datetime.now(timezone.utc) - timedelta(days=window)
+    frac = min(max(float(getattr(settings, "POST_TP1_LOCK_FRAC", 0.0) or 0.0), 0.0), 1.0)
+    idx = _breadth_index(db, cutoff - timedelta(days=3))
+    rows = []
+    for s in (db.query(Signal).filter(Signal.status == "closed", Signal.closed_at >= cutoff)
+              .order_by(Signal.closed_at.asc()).all()):
+        plan = s.plan_json if isinstance(s.plan_json, dict) else {}
+        mp = plan.get("market_path") if isinstance(plan.get("market_path"), dict) else None
+        if not mp or not mp.get("complete") or _engine(str(plan.get("regime") or "")) != engine:
+            continue
+        geo, act = _trade_geometry(s), _actual_r(s, plan)
+        if not geo or act is None or s.created_at is None:
+            continue
+        st, d1, d2, cost = geo
+        model = simulate(mp.get("bars") or [], r1=d1 / st, r2=d2 / st, lock_r=frac * d1 / st,
+                         cost_r=cost / st)
+        ts = s.created_at if s.created_at.tzinfo else s.created_at.replace(tzinfo=timezone.utc)
+        side = "long" if str(s.side).lower() in ("long", "buy") else "short"
+        b = breadth_at(idx, side, ts.timestamp(), s.symbol, window_min * 60)
+        rows.append({"b": b, "act": act, "model": model, "box": first_touch(mp.get("bars") or [], 1.0)})
+    h = len(rows) // 2
+    first, second = rows[:h], rows[h:]
+    m = lambda v: round(sum(v) / len(v), 4) if v else None  # noqa: E731
+
+    def cell(sel):
+        return {"n": len(sel), "actual_r": m([r["act"] for r in sel]),
+                "model_r": m([r["model"] for r in sel]),
+                "box_up_first": round(sum(1 for r in sel if r["box"] == "up") / len(sel), 3) if sel else None}
+
+    xs = sorted(r["b"] for r in first)
+    out = {"engine": engine, "trades": len(rows), "window_min": window_min,
+           "breadth_distribution_first_half": {"min": xs[0] if xs else None,
+                                               "median": xs[len(xs) // 2] if xs else None,
+                                               "max": xs[-1] if xs else None}}
+    if len(xs) >= 9:
+        lo, hi = xs[len(xs) // 3], xs[2 * len(xs) // 3]
+        if hi <= lo:
+            hi = lo + 1
+        bands = {f"low(<{lo})": lambda r: r["b"] < lo,
+                 f"mid({lo}..{hi - 1})": lambda r: lo <= r["b"] < hi,
+                 f"high(>={hi})": lambda r: r["b"] >= hi}
+        out["bands"] = {name: {"first_half": cell([r for r in first if f(r)]),
+                               "second_half": cell([r for r in second if f(r)])}
+                        for name, f in bands.items()}
+    return out

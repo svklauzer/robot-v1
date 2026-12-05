@@ -339,6 +339,19 @@ def analytics_stop_width_market(engine: str = "trend"):
         db.close()
 
 
+@router.get("/breadth", dependencies=[Depends(require_owner_action)])
+def analytics_breadth(engine: str = "trend", window_min: float = 30.0):
+    """(#breadth-2026-12-05) Результат входа по ширине рынка: сколько других
+    символов система хотела торговать в ту же сторону за окно до входа."""
+    from services.market_path import breadth_report
+
+    db = SessionLocal()
+    try:
+        return breadth_report(db, engine=engine, window_min=min(max(window_min, 5.0), 240.0))
+    finally:
+        db.close()
+
+
 @router.get("/ladder-variants", dependencies=[Depends(require_owner_action)])
 def analytics_ladder_variants(engine: str = "trend"):
     """(#ladder-variants-2026-12-05) Текущая лестница против «дать прибыли
