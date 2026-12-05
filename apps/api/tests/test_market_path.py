@@ -323,6 +323,34 @@ def test_stop_width_report_compares_model_with_journal(db, monkeypatch):
             "bars": [[0.1, -1.0, -1.0]]}}
     db.flush()
     mva = mp.stop_width_report(db, engine="trend")["model_vs_actual"]
-    assert mva["actual_journal"]["ev_r"] == pytest.approx(-0.7)   # −10 + 3 частичной
+    # части уже внутри closed_net_pnl — tp1_partial не прибавляется повторно
+    assert mva["actual_journal"]["ev_r"] == pytest.approx(-1.0)
     assert mva["model_same_trades"]["ev_r"] < -0.99
     assert mva["by_close_reason"]["stop_loss"]["n"] == 2
+
+
+def test_entry_slices_cuts_come_from_the_first_half_only(db, monkeypatch):
+    monkeypatch.setattr(settings, "ML_TRAIN_WINDOW_DAYS", 65.0, raising=False)
+    monkeypatch.setattr(settings, "POST_TP1_LOCK_FRAC", 1.0, raising=False)
+    monkeypatch.setattr(settings, "TP1_PARTIAL_ENABLED", False, raising=False)
+    win = [[0.1, -0.2, 0.0], [2.5, 0.5, 2.4]]
+    lose = [[0.1, -1.0, -1.0]]
+    # 40 сделок: лонги выигрывают, шорты проигрывают — в обеих половинах
+    for i in range(40):
+        s = _closed(db, days_ago=40 - i * 0.5)
+        is_long = i % 2 == 0
+        s.side = "long" if is_long else "short"
+        s.stop_price = 98.0 if is_long else 102.0
+        s.tp_json = {"tp1": 102.0, "tp2": 104.0} if is_long else {"tp1": 98.0, "tp2": 96.0}
+        s.net_pnl_stop = -10.0
+        s.closed_net_pnl = 18.0 if is_long else -10.0
+        s.plan_json = {**s.plan_json, "market_path": {
+            "v": mp.PATH_VERSION, "complete": True, "entry": 100.0,
+            "initial_stop": s.stop_price, "bars": win if is_long else lose}}
+    db.flush()
+    rep = mp.entry_slices_report(db, engine="trend", min_bucket=5)
+    assert rep["trades"] == 40
+    side = rep["categorical"]["side"]
+    assert side["long"]["robust"] is True and side["short"]["robust"] is False
+    assert side["long"]["first_half"]["n"] == 10 and side["long"]["second_half"]["n"] == 10
+    assert "categorical.side.long" in rep["robust_slices"]

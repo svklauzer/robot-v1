@@ -339,6 +339,20 @@ def analytics_stop_width_market(engine: str = "trend"):
         db.close()
 
 
+@router.get("/entry-slices", dependencies=[Depends(require_owner_action)])
+def analytics_entry_slices(engine: str = "trend", min_bucket: int = 15):
+    """(#entry-slices-2026-12-05) Где у входа движка есть плюс: срезы по
+    признакам входа, пороги только из первой половины, проверка на второй —
+    по журналу и по ходу цены. Ничего не меняет."""
+    from services.market_path import entry_slices_report
+
+    db = SessionLocal()
+    try:
+        return entry_slices_report(db, engine=engine, min_bucket=max(5, int(min_bucket)))
+    finally:
+        db.close()
+
+
 @router.get("/tp1-distance", dependencies=[Depends(require_owner_action)])
 def analytics_tp1_distance(window_hours: float = 2160.0, trade_mode: str | None = None,
                            side: str | None = None, max_rows: int = 4000):

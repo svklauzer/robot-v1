@@ -21,8 +21,8 @@
   8. Гейт по ходу цены (plan.tp_reach_market, с 04.12): исходы по вердикту
      shadow и подтяжка TP2.
 
-Результат сделки = closed_net_pnl + plan.tp1_partial.net_pnl (обе ноги).
-Издержки — так же. GROSS = NET + издержки.
+Результат сделки = closed_net_pnl: lifecycle уже складывает в него частичные
+закрытия (_realized_parts). Издержки — closed_total_cost. GROSS = NET + издержки.
 """
 from __future__ import annotations
 
@@ -42,13 +42,12 @@ def _f(v, d=0.0):
 
 
 def net(x):
-    part = (x.get("plan") or {}).get("tp1_partial") or {}
-    return _f(x.get("closed_net_pnl")) + _f(part.get("net_pnl"))
+    # (#two-legs-2026-12-05) части уже внутри closed_net_pnl — не прибавлять
+    return _f(x.get("closed_net_pnl"))
 
 
 def cost(x):
-    part = (x.get("plan") or {}).get("tp1_partial") or {}
-    return _f(x.get("closed_total_cost")) + _f(part.get("total_cost"))
+    return _f(x.get("closed_total_cost"))
 
 
 def engine(x):

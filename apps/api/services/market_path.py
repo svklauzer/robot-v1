@@ -419,7 +419,12 @@ def stop_width_report(db, *, engine: str = "trend") -> dict:
 
 
 def _actual_r(signal, plan: dict) -> float | None:
-    """Факт в R: (closed_net_pnl + tp1_partial.net_pnl) / |net_pnl_stop|."""
+    """Факт в R: closed_net_pnl / |net_pnl_stop|.
+
+    closed_net_pnl уже включает частичные закрытия (signal_lifecycle.
+    _realized_parts, #tp1-partial-2026-07-09, #tp2-partial-sum-2026-09-12) —
+    прибавлять plan.tp1_partial повторно нельзя.
+    """
     try:
         risk = abs(float(signal.net_pnl_stop or 0.0))
         net = float(signal.closed_net_pnl) if signal.closed_net_pnl is not None else None
@@ -427,11 +432,6 @@ def _actual_r(signal, plan: dict) -> float | None:
         return None
     if risk <= 0 or net is None:
         return None
-    part = plan.get("tp1_partial") if isinstance(plan.get("tp1_partial"), dict) else {}
-    try:
-        net += float(part.get("net_pnl") or 0.0)
-    except (TypeError, ValueError):
-        pass
     return net / risk
 
 
@@ -442,3 +442,99 @@ def _by_reason(*, rows_reason: list, act: list, mod: list) -> dict:
     m = lambda v: round(sum(v) / len(v), 4) if v else None  # noqa: E731
     return {k: {"n": len(v), "actual_r": m([act[i] for i in v]), "model_r": m([mod[i] for i in v])}
             for k, v in sorted(groups.items(), key=lambda kv: -len(kv[1]))}
+
+
+# ── разбор входа по срезам (#entry-slices-2026-12-05) ───────────────────────
+
+_SLICE_FEATURES = ("stop_distance_pct", "net_rr_tp1", "spread_pct", "cvd_ratio",
+                   "di_spread", "adx14", "adx_delta", "extension_atr", "momentum_ord")
+
+
+def _signal_row(s, plan: dict) -> dict:
+    return {"plan": plan, "regime": plan.get("regime"), "trade_mode": plan.get("trade_mode"),
+            "stop_price": s.stop_price, "entry_zone": s.entry_zone_json, "side": s.side,
+            "rationale": s.rationale, "net_rr_tp1": s.net_rr_tp1, "net_rr_tp2": s.net_rr_tp2,
+            "created_at": str(s.created_at) if s.created_at else None,
+            "opened_at": str(s.opened_at) if getattr(s, "opened_at", None) else None}
+
+
+def entry_slices_report(db, *, engine: str = "trend", min_bucket: int = 15) -> dict:
+    """Где у входа есть плюс — walk-forward, без подгонки порогов.
+
+    Сделки движка с полной траекторией, по времени закрытия; первая половина —
+    обучающая, вторая — проверочная. Пороги терцилей каждого признака берутся
+    ТОЛЬКО из первой половины и переносятся на вторую как есть. Для каждого
+    среза — факт журнала (closed_net_pnl / плановый риск) и модель лестницы на
+    ходе цены, в обеих половинах. robust = факт и модель > 0 в обеих половинах
+    при n ≥ min_bucket в каждой. Срезов ~30: один «устойчивый» может быть
+    случайностью — это кандидат в гипотезу, а не правило.
+    """
+    from models.signal import Signal
+    from services.ml_features import features_dict
+
+    window = float(getattr(settings, "ML_TRAIN_WINDOW_DAYS", 65.0))
+    cutoff = datetime.now(timezone.utc) - timedelta(days=window)
+    frac = min(max(float(getattr(settings, "POST_TP1_LOCK_FRAC", 0.0) or 0.0), 0.0), 1.0)
+    share = (float(getattr(settings, "TP1_PARTIAL_CLOSE_SHARE", 0.5))
+             if bool(getattr(settings, "TP1_PARTIAL_ENABLED", False)) else 0.0)
+    rows = []
+    for s in (db.query(Signal).filter(Signal.status == "closed", Signal.closed_at >= cutoff)
+              .order_by(Signal.closed_at.asc()).all()):
+        plan = s.plan_json if isinstance(s.plan_json, dict) else {}
+        mp = plan.get("market_path") if isinstance(plan.get("market_path"), dict) else None
+        if not mp or not mp.get("complete") or _engine(str(plan.get("regime") or "")) != engine:
+            continue
+        geo, act = _trade_geometry(s), _actual_r(s, plan)
+        if not geo or act is None:
+            continue
+        st, d1, d2, cost = geo
+        model = simulate(mp.get("bars") or [], r1=d1 / st, r2=d2 / st, lock_r=frac * d1 / st,
+                         partial_share=share, cost_r=cost / st)
+        try:
+            feats = features_dict(_signal_row(s, plan))
+        except Exception:  # noqa: BLE001 — нет гейтов в плане: только категориальные срезы
+            feats = {}
+        ts = s.created_at
+        hour = ts.hour if ts else None
+        rows.append({"act": act, "model": model, "f": feats,
+                     "side": "long" if str(s.side).lower() in ("long", "buy") else "short",
+                     "hour": None if hour is None else ("00-08" if hour < 8 else "08-16" if hour < 16 else "16-24"),
+                     "symbol": str(s.symbol)})
+    h = len(rows) // 2
+    first, second = rows[:h], rows[h:]
+    m = lambda v: round(sum(v) / len(v), 4) if v else None  # noqa: E731
+
+    def cell(sel: list) -> dict:
+        return {"n": len(sel), "actual_r": m([r["act"] for r in sel]),
+                "model_r": m([r["model"] for r in sel])}
+
+    def bucket(pred) -> dict:
+        a, b = [r for r in first if pred(r)], [r for r in second if pred(r)]
+        ca, cb = cell(a), cell(b)
+        robust = (ca["n"] >= min_bucket and cb["n"] >= min_bucket
+                  and all((c[k] or 0) > 0 for c in (ca, cb) for k in ("actual_r", "model_r")))
+        return {"first_half": ca, "second_half": cb, "robust": robust}
+
+    out = {"engine": engine, "trades": len(rows), "min_bucket": min_bucket,
+           "all": bucket(lambda r: True), "categorical": {}, "terciles": {}}
+    for key in ("side", "hour"):
+        vals = sorted({r[key] for r in rows if r[key] is not None})
+        out["categorical"][key] = {v: bucket(lambda r, k=key, v=v: r[k] == v) for v in vals}
+    for name in _SLICE_FEATURES:
+        xs = sorted(r["f"][name] for r in first if name in r["f"])
+        if len(xs) < 3 * min_bucket or xs[0] == xs[-1]:
+            continue
+        lo, hi = xs[len(xs) // 3], xs[2 * len(xs) // 3]
+        if lo == hi:
+            continue
+        g = lambda r, nm=name: r["f"].get(nm)  # noqa: E731
+        out["terciles"][name] = {
+            "cuts_from_first_half": [round(lo, 6), round(hi, 6)],
+            "low": bucket(lambda r, g=g, lo=lo: g(r) is not None and g(r) < lo),
+            "mid": bucket(lambda r, g=g, lo=lo, hi=hi: g(r) is not None and lo <= g(r) < hi),
+            "high": bucket(lambda r, g=g, hi=hi: g(r) is not None and g(r) >= hi),
+        }
+    out["robust_slices"] = sorted(
+        [f"{grp}.{k}.{b}" for grp in ("categorical", "terciles") for k, d in out[grp].items()
+         for b, v in d.items() if isinstance(v, dict) and v.get("robust")])
+    return out
