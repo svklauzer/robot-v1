@@ -16,6 +16,27 @@ _TF_MS = {"1m": 60_000, "5m": 300_000, "15m": 900_000, "1h": 3_600_000}
 _MEM: dict[tuple[str, str], list] = {}
 _LOCK = threading.Lock()
 _DIR = Path("storage/candles")
+_PAGE_PAUSE_SEC = 0.15      # между страницами: OKX history-candles ~20 запросов / 2 с
+_RETRIES = 6
+
+
+def _is_rate_limit(exc: Exception) -> bool:
+    text = f"{type(exc).__name__} {exc}"
+    return "RateLimit" in text or "50011" in text or "Too Many" in text or "DDoS" in text
+
+
+def _call(market, symbol, tf, since, sleep=time.sleep):
+    """Запрос страницы с повтором при лимите биржи (#candles-ratelimit-2026-12-05)."""
+    delay = 1.0
+    for attempt in range(_RETRIES):
+        try:
+            return market.ohlcv_since(symbol, tf, since, 300) or []
+        except Exception as exc:  # noqa: BLE001
+            if not _is_rate_limit(exc) or attempt == _RETRIES - 1:
+                raise
+            sleep(delay)
+            delay = min(delay * 2, 16.0)
+    return []
 
 
 def _path(symbol: str, tf: str) -> Path:
@@ -44,7 +65,7 @@ def _save(symbol: str, tf: str, data: list) -> None:
 
 
 def get(symbol: str, *, tf: str = "5m", days: float = 60.0, market=None,
-        max_pages: int = 400) -> list:
+        max_pages: int = 400, sleep=time.sleep) -> list:
     """Закрытые свечи [ts, o, h, l, c, v] за последние `days` суток."""
     bar = _TF_MS[tf]
     now = int(time.time() * 1000)
@@ -56,23 +77,31 @@ def get(symbol: str, *, tf: str = "5m", days: float = 60.0, market=None,
 
             market = MarketDataService()
 
-        def fetch(since: int, until: int) -> list:
-            out, pages = [], 0
+        got: list = []
+
+        def fetch(since: int, until: int) -> None:
+            pages = 0
             while since < until and pages < max_pages:
+                if pages:
+                    sleep(_PAGE_PAUSE_SEC)
                 pages += 1
-                batch = market.ohlcv_since(symbol, tf, since, 300) or []
+                batch = _call(market, symbol, tf, since, sleep)
                 batch = [list(map(float, c[:6])) for c in batch if since <= int(c[0]) < until]
                 if not batch:
                     break
-                out.extend(batch)
+                got.extend(batch)
                 since = int(batch[-1][0]) + bar
-            return out
 
-        head = fetch(since_need, int(data[0][0])) if data and int(data[0][0]) > since_need + bar else (
-            [] if data else fetch(since_need, now))
-        tail_from = int(data[-1][0]) + bar if data else (int(head[-1][0]) + bar if head else since_need)
-        tail = fetch(tail_from, now) if data else []
-        merged = {int(c[0]): c for c in head + data + tail}
-        closed = [merged[k] for k in sorted(merged) if k + bar <= now]
-        _save(symbol, tf, closed)
+        try:
+            if not data:
+                fetch(since_need, now)
+            else:
+                if int(data[0][0]) > since_need + bar:
+                    fetch(since_need, int(data[0][0]))
+                fetch(int(data[-1][0]) + bar, now)
+        finally:
+            # даже при сбое сохраняем скачанное — следующий вызов докачает остальное
+            merged = {int(c[0]): c for c in data + got}
+            closed = [merged[k] for k in sorted(merged) if k + bar <= now]
+            _save(symbol, tf, closed)
         return [c for c in closed if int(c[0]) >= since_need]

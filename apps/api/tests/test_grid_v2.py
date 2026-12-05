@@ -113,10 +113,10 @@ def test_candle_store_pages_and_caches(tmp_path, monkeypatch):
             calls.append(since)
             return [c for c in all_c if c[0] >= since][:limit]
 
-    got = cs.get("X/USDT", tf="5m", days=2, market=M())
+    got = cs.get("X/USDT", tf="5m", days=2, market=M(), sleep=lambda s: None)
     assert len(got) == 2 * 288 - 1 or len(got) >= 570
     n = len(calls)
-    cs.get("X/USDT", tf="5m", days=2, market=M())        # из кеша: только хвост
+    cs.get("X/USDT", tf="5m", days=2, market=M(), sleep=lambda s: None)  # из кеша: хвост
     assert len(calls) - n <= 1
 
 
@@ -215,3 +215,36 @@ def test_engine_state_roundtrip():
     g.run_bar(st, 100, 100, 94, 94)
     back = ge.state_from_dict(ge.state_to_dict(st))
     assert back.position() == pytest.approx(st.position()) and back.spec == st.spec
+
+
+def test_candle_store_retries_rate_limit_and_keeps_partial(tmp_path, monkeypatch):
+    import time
+    from services import candle_store as cs
+
+    monkeypatch.setattr(cs, "_DIR", tmp_path)
+    cs._MEM.clear()
+    now = int(time.time() * 1000) // 300_000 * 300_000
+    all_c = [[now - i * 300_000, 1, 2, 0.5, 1.5, 10] for i in range(1, 700)][::-1]
+
+    class RateLimitExceeded(Exception):
+        pass
+
+    class M:
+        def __init__(self, fail_after, fails):
+            self.n, self.fail_after, self.fails = 0, fail_after, fails
+
+        def ohlcv_since(self, sym, tf, since, limit):
+            self.n += 1
+            if self.n > self.fail_after and self.fails > 0:
+                self.fails -= 1
+                raise RateLimitExceeded('okx {"code":"50011"}')
+            return [c for c in all_c if c[0] >= since][:limit]
+
+    got = cs.get("X/USDT", days=2, market=M(1, 2), sleep=lambda s: None)   # два отказа — повтор
+    assert len(got) >= 570
+    cs._MEM.clear()
+    for f in tmp_path.iterdir():
+        f.unlink()
+    with pytest.raises(RateLimitExceeded):
+        cs.get("X/USDT", days=2, market=M(1, 99), sleep=lambda s: None)
+    assert len(cs._MEM[("X/USDT", "5m")]) == 300                              # первая страница сохранена

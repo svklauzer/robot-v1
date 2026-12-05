@@ -20,6 +20,19 @@ def _symbols(raw: str | None) -> list[str]:
     return [s.strip() for s in str(src).split(",") if s.strip()]
 
 
+def _candles(symbol: str, days: float) -> list:
+    """Свечи для бэктеста; лимит биржи после повторов — 503 с понятной причиной."""
+    from services import candle_store
+
+    try:
+        return candle_store.get(symbol, tf="5m", days=min(max(days, 10.0), 120.0))
+    except Exception as exc:  # noqa: BLE001
+        if candle_store._is_rate_limit(exc):
+            raise HTTPException(503, "биржа ограничила частоту запросов свечей; скачанное "
+                                     "сохранено — повторите через минуту") from exc
+        raise HTTPException(502, f"свечи не получены: {str(exc)[:200]}") from exc
+
+
 @router.get("/backtest", dependencies=[Depends(require_owner_action)])
 def grid_v2_backtest(symbol: str = "BTC/USDT", days: float = 60.0, mode: str = "neutral",
                      leverage: float = 3.0, fit_hours: float = 168.0, run_hours: float = 48.0,
@@ -29,7 +42,7 @@ def grid_v2_backtest(symbol: str = "BTC/USDT", days: float = 60.0, mode: str = "
 
     if mode not in ("neutral", "long", "short"):
         raise HTTPException(400, "mode")
-    candles = candle_store.get(symbol, tf="5m", days=min(max(days, 10.0), 120.0))
+    candles = _candles(symbol, days)
     if len(candles) < 2000:
         raise HTTPException(503, f"мало свечей: {len(candles)}")
     rep = grid_v2.walk_forward(candles, mode=mode, leverage=min(max(leverage, 1.0), 20.0),
@@ -52,7 +65,7 @@ def grid_v2_compare(symbols: str | None = None, days: float = 60.0, leverages: s
     mds = [m for m in modes.split(",") if m in ("neutral", "long", "short")]
     for sym in _symbols(symbols):
         try:
-            candles = candle_store.get(sym, tf="5m", days=min(max(days, 10.0), 120.0))
+            candles = _candles(sym, days)
         except Exception as exc:  # noqa: BLE001
             out["results"].append({"symbol": sym, "error": str(exc)[:200]})
             continue
@@ -78,7 +91,7 @@ def grid_v2_robustness(select: str = "BTC/USDT,ETH/USDT", holdout: str = "SOL/US
     sel, hold = _symbols(select), _symbols(holdout)
     data = {}
     for sym in sel + hold:
-        cs = candle_store.get(sym, tf="5m", days=min(max(days, 20.0), 120.0))
+        cs = _candles(sym, max(days, 20.0))
         if len(cs) < 4000:
             raise HTTPException(503, f"{sym}: мало свечей {len(cs)}")
         data[sym] = cs
