@@ -517,3 +517,28 @@ def test_blocked_outcomes_breaks_down_tz_conditions_and_adx(db):
     assert out["tz_failed_condition"]["short.price_above_kama"]["box_up_first"] == 1.0
     assert out["tz_failed_condition"]["short.stoch_not_in_pullback"]["n"] == 1
     assert out["by_adx_1h"]["short.adx>=40"]["n"] == 1
+
+
+def test_simulate_trail_lets_the_runner_run():
+    bars = [[0.5, -0.3, 0.4], [1.2, 0.6, 1.1], [3.0, 1.5, 2.9], [6.0, 3.5, 5.8], [5.9, 4.5, 4.6]]
+    # TP1 1R во второй свече; пик 3 → 6; на пятой стоп = 6 − 2 = 4 не задет → горизонт: 4.6
+    assert mp.simulate_trail(bars, r1=1.0, k=2.0) == pytest.approx(4.6)
+    # k = 1: на пятой стоп 5, минимум 4.5 ≤ 5 → выход 5
+    assert mp.simulate_trail(bars, r1=1.0, k=1.0) == pytest.approx(5.0)
+    assert mp.simulate_trail([[0.2, -1.1, -1.0]], r1=1.0, k=1.0, cost_r=0.1) == pytest.approx(-1.1)
+    # без TP1: исходный стоп, потом за пиком
+    assert mp.simulate_trail(bars, r1=None, k=2.5) == pytest.approx(4.6)
+
+
+def test_ladder_variants_report_on_db(db, monkeypatch):
+    monkeypatch.setattr(settings, "ML_TRAIN_WINDOW_DAYS", 65.0, raising=False)
+    monkeypatch.setattr(settings, "POST_TP1_LOCK_FRAC", 1.0, raising=False)
+    for i in range(4):
+        s = _closed(db, days_ago=10 - i)
+        s.tp_json = {"tp1": 102.0, "tp2": 104.0}
+        s.plan_json = {**s.plan_json, "market_path": {
+            "v": mp.PATH_VERSION, "complete": True, "entry": 100.0, "initial_stop": 98.0,
+            "bars": [[1.2, 0.0, 1.1], [3.0, 1.5, 2.9], [6.0, 3.5, 5.8], [5.9, 4.5, 4.6]]}}
+    db.flush()
+    v = mp.ladder_variants_report(db, engine="trend")["variants"]
+    assert v["current"]["ev_r"] < v["trail_after_tp1_2R"]["ev_r"]     # TP2 2R против раннера 4.6R

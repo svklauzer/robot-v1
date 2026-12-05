@@ -1027,3 +1027,83 @@ def _first_touch_asym(candles, i0, *, side, up_pct, down_pct, horizon_bars):
         if up >= up_pct:
             return "up"
     return "none"
+
+
+# ── дать прибыли бежать: варианты лестницы (#ladder-variants-2026-12-05) ────
+
+def simulate_trail(bars: list, *, r1: float | None, k: float, cost_r: float = 0.0) -> float:
+    """Без TP2: после TP1 (или сразу, если r1 None) стоп тянется за пиком на k R.
+
+    До TP1 — исходный стоп −1R. После TP1 стоп = max(TP1, пик − k). Внутри
+    свечи сначала проверяется стоп по пику ПРОШЛЫХ свечей, потом пик
+    обновляется — консервативно. Горизонт кончился — по закрытию, не ниже стопа.
+    """
+    if not bars:
+        return 0.0
+    i, n = 0, len(bars)
+    if r1 is not None:
+        while i < n:
+            up, down, _ = bars[i]
+            if down <= -1.0:
+                return -1.0 - cost_r
+            if up >= r1:
+                break
+            i += 1
+        else:
+            return bars[-1][2] - cost_r
+        floor, peak, i = r1, r1, i + 1
+    else:
+        floor, peak = -1.0, 0.0
+    for up, down, _ in bars[i:]:
+        stop = max(floor, peak - k)
+        if down <= stop:
+            return stop - cost_r
+        peak = max(peak, up)
+    return max(bars[-1][2], max(floor, peak - k)) - cost_r
+
+
+def ladder_variants_report(db, *, engine: str = "trend") -> dict:
+    """Та же выборка траекторий, разные выходы — по половинам.
+
+    current — как сейчас (TP1 → замок → TP2). tp1_only — всё на TP1.
+    trail_after_tp1_k — без TP2, после TP1 стоп за пиком на k R (не ниже TP1).
+    trail_no_tp1_k — без целей вовсе: исходный стоп, затем за пиком на k R.
+    Траектории обрываются касанием исходного стопа или 48 ч — хвост длинного
+    тренда за 48 ч не виден, оценка раннеров снизу.
+    """
+    from models.signal import Signal
+
+    window = float(getattr(settings, "ML_TRAIN_WINDOW_DAYS", 65.0))
+    cutoff = datetime.now(timezone.utc) - timedelta(days=window)
+    frac = min(max(float(getattr(settings, "POST_TP1_LOCK_FRAC", 0.0) or 0.0), 0.0), 1.0)
+    rows = []
+    for s in (db.query(Signal).filter(Signal.status == "closed", Signal.closed_at >= cutoff)
+              .order_by(Signal.closed_at.asc()).all()):
+        plan = s.plan_json if isinstance(s.plan_json, dict) else {}
+        mp = plan.get("market_path") if isinstance(plan.get("market_path"), dict) else None
+        if not mp or not mp.get("complete") or _engine(str(plan.get("regime") or "")) != engine:
+            continue
+        geo = _trade_geometry(s)
+        if geo:
+            st, d1, d2, cost = geo
+            rows.append((d1 / st, d2 / st, cost / st, mp.get("bars") or []))
+    variants = {
+        "current": lambda r1, r2, c, b: simulate(b, r1=r1, r2=r2, lock_r=frac * r1, cost_r=c),
+        "tp1_only": lambda r1, r2, c, b: simulate(b, r1=r1, r2=r1, lock_r=r1, cost_r=c),
+    }
+    for k in (1.0, 2.0, 3.0):
+        variants[f"trail_after_tp1_{k:g}R"] = (
+            lambda r1, r2, c, b, k=k: simulate_trail(b, r1=r1, k=k, cost_r=c))
+    for k in (1.5, 2.5):
+        variants[f"trail_no_tp1_{k:g}R"] = (
+            lambda r1, r2, c, b, k=k: simulate_trail(b, r1=None, k=k, cost_r=c))
+    h = len(rows) // 2
+    m = lambda v: round(sum(v) / len(v), 4) if v else None  # noqa: E731
+    out = {"engine": engine, "trades": len(rows), "variants": {}}
+    for name, fn in variants.items():
+        res = [fn(r1, r2, c, b) for r1, r2, c, b in rows]
+        srt = sorted(res)
+        out["variants"][name] = {"ev_r": m(res), "ev_r_halves": [m(res[:h]), m(res[h:])],
+                                 "median_r": round(srt[len(srt) // 2], 4) if srt else None,
+                                 "best_5pct_r": m(srt[-max(1, len(srt) // 20):])}
+    return out

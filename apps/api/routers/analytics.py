@@ -339,6 +339,19 @@ def analytics_stop_width_market(engine: str = "trend"):
         db.close()
 
 
+@router.get("/ladder-variants", dependencies=[Depends(require_owner_action)])
+def analytics_ladder_variants(engine: str = "trend"):
+    """(#ladder-variants-2026-12-05) Текущая лестница против «дать прибыли
+    бежать» (трейл за пиком без TP2) на тех же траекториях, по половинам."""
+    from services.market_path import ladder_variants_report
+
+    db = SessionLocal()
+    try:
+        return ladder_variants_report(db, engine=engine)
+    finally:
+        db.close()
+
+
 @router.get("/blocked-outcomes", dependencies=[Depends(require_owner_action)])
 def analytics_blocked_outcomes(hours: float = 48.0, box_pct: float = 1.2, horizon_h: float = 24.0):
     """(#blocked-outcomes-2026-12-05) Что стало бы с кандидатами, которых отсекли
