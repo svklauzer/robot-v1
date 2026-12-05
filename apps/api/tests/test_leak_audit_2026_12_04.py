@@ -5,6 +5,8 @@ render.yaml, а здесь пороги прибиваются monkeypatch'ем 
 """
 from __future__ import annotations
 
+import pytest
+
 from core.config import Settings, settings
 from services.entry_zone import evaluate as entry_zone_evaluate
 from services.exit_policy import ExitPolicyService
@@ -308,3 +310,33 @@ def test_dust_floor_does_not_shrink_with_leverage():
 
 def test_late_entry_is_full_size():
     assert float(settings.RSI_LATE_ENTRY_RISK_MULTIPLIER) == 1.0
+
+
+# ── стоп не шире TP1 (за флагом) ─────────────────────────────────────────────
+
+def test_stop_cap_is_off_until_checked():
+    assert str(settings.TREND_STOP_CAP_MODE).lower() == "off"
+
+
+def test_stop_cap_pulls_the_stop_to_one_r_of_tp1(monkeypatch):
+    from services import target_geometry as tg
+
+    monkeypatch.setattr(settings, "TREND_STOP_CAP_MODE", "enforce", raising=False)
+    monkeypatch.setattr(settings, "TARGET_GEOMETRY_MIN_R", 1.0, raising=False)
+    # лента 05.12, LINK: шорт 7.433, стоп 7.6105 (2.39%), TP1 7.3389 (1.27%)
+    c = tg.cap_stop(side="short", entry=7.433, stop=7.6105128, tp1=7.3389, regime="trend_down_candidate")
+    assert c["applied"] and c["stop"] == pytest.approx(7.433 + (7.433 - 7.3389))
+    assert tg.evaluate(side="short", entry=7.433, stop=c["stop"], tp1=7.3389, tp2=7.0,
+                       regime="trend_down_candidate")["blocks"] is False
+    # CRT и уже хорошая геометрия — не трогаем
+    assert tg.cap_stop(side="long", entry=100, stop=96, tp1=101, regime="crt")["applied"] is False
+    assert tg.cap_stop(side="long", entry=100, stop=99, tp1=101.5,
+                       regime="trend_up_candidate")["applied"] is False
+
+
+def test_stop_cap_shadow_only_reports(monkeypatch):
+    from services import target_geometry as tg
+
+    monkeypatch.setattr(settings, "TREND_STOP_CAP_MODE", "shadow", raising=False)
+    c = tg.cap_stop(side="long", entry=100, stop=98, tp1=101.2, regime="trend_up_candidate")
+    assert c["would_apply"] and c["applied"] is False and c["stop"] == 98

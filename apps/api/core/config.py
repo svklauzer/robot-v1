@@ -11,6 +11,7 @@ _MODE_CHOICES: dict[str, frozenset[str]] = {
     "TP_REACH_MODE": frozenset({"shadow", "enforce"}),
     "MOMENTUM_GATE_MODE": frozenset({"off", "shadow", "enforce"}),
     "TP2_MARKET_CAP_MODE": frozenset({"off", "shadow", "enforce"}),
+    "TREND_STOP_CAP_MODE": frozenset({"off", "shadow", "enforce"}),
     "TARGET_GEOMETRY_GATE_MODE": frozenset({"off", "shadow", "enforce"}),
     "ML_MODE": frozenset({"off", "shadow", "advisory", "full_auto"}),
 }
@@ -501,6 +502,9 @@ class Settings(BaseSettings):
     TARGET_GEOMETRY_GATE_MODE: str = "enforce"
     TARGET_GEOMETRY_GATE_ENGINES: str = "trend,crt"
     TARGET_GEOMETRY_MIN_R: float = 1.0
+    # (#stop-cap-2026-12-05) Стоп тренда не шире TP1/MIN_R вместо отказа.
+    # off до проверки на ходе цены: /analytics/stop-width-market.
+    TREND_STOP_CAP_MODE: str = "off"
     TZ_TREND_EXIT_ONLY: bool = True
     # УВЕЛИЧЕНО с 0.15 до 0.50: телеметрия показала churn у KAMA (сделки #362/#363
     # закрывались через 10-11 сек после входа). Буфер должен быть >= среднему шуму

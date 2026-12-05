@@ -301,3 +301,104 @@ def backfill(db, *, limit: int | None = None) -> dict:
         db.flush()
         _CACHE["ts"] = 0.0
     return {"collected": done, "pending_horizon": pending}
+
+
+# ── отчёт: стоп уже исходного на тех же траекториях ─────────────────────────
+
+def rescale(bars: list, k: float) -> list:
+    """Траектория в R стопа k × исходный (k ≤ 1).
+
+    Траектория обрывается на касании ИСХОДНОГО стопа; более близкий стоп
+    касается раньше или там же, поэтому для k ≤ 1 пересчёт точен, а для k > 1
+    — нет (хвост после исходного стопа не собран)."""
+    if k <= 0 or k > 1:
+        raise ValueError("k must be in (0, 1]")
+    out = []
+    for up, down, close in bars:
+        row = [up / k, down / k, close / k]
+        out.append(row)
+        if row[1] <= -1.0:
+            break
+    return out
+
+
+def _trade_geometry(signal) -> tuple[float, float, float, float] | None:
+    """(стоп %, TP1 %, TP2 %, издержки %) сделки по её исходному стопу."""
+    plan = signal.plan_json if isinstance(signal.plan_json, dict) else {}
+    lc = plan.get("lifecycle") if isinstance(plan.get("lifecycle"), dict) else {}
+    mp = plan.get("market_path") if isinstance(plan.get("market_path"), dict) else {}
+    entry = float(mp.get("entry") or lc.get("entry_price") or 0)
+    stop = float(mp.get("initial_stop") or 0) or (initial_stop(signal) or 0)
+    tp = signal.tp_json if isinstance(signal.tp_json, dict) else {}
+    try:
+        tp1, tp2 = float(tp.get("tp1")), float(tp.get("tp2"))
+    except (TypeError, ValueError):
+        return None
+    if entry <= 0 or stop <= 0:
+        return None
+    sign = 1.0 if str(signal.side).lower() == "long" else -1.0
+    s = abs(entry - stop) / entry * 100
+    d1 = sign * (tp1 - entry) / entry * 100
+    d2 = sign * (tp2 - entry) / entry * 100
+    fee = float(getattr(settings, "FUTURES_TAKER_FEE", 0.0005))
+    cost = (fee * 2 + float(getattr(settings, "SLIPPAGE_BUFFER_PCT", 0.0))) * 100
+    if s <= 0 or d1 <= 0 or d2 <= d1:
+        return None
+    return s, d1, d2, cost
+
+
+def stop_width_report(db, *, engine: str = "trend") -> dict:
+    """Ожидание лестницы при стопе уже исходного (#stop-width-market-2026-12-05).
+
+    TP1 и TP2 остаются на тех же ценах; меняется только стоп — и с ним R.
+    Результат в R НОВОГО риска: при сайзинге от риска убыток стопа в USDT тот
+    же, так что средние в R напрямую сравнимы между правилами.
+    """
+    from models.signal import Signal
+
+    window = float(getattr(settings, "ML_TRAIN_WINDOW_DAYS", 65.0))
+    cutoff = datetime.now(timezone.utc) - timedelta(days=window)
+    rows = []
+    for s in (db.query(Signal).filter(Signal.status == "closed", Signal.closed_at >= cutoff)
+              .order_by(Signal.closed_at.asc()).all()):
+        plan = s.plan_json if isinstance(s.plan_json, dict) else {}
+        mp = plan.get("market_path") if isinstance(plan.get("market_path"), dict) else None
+        if not mp or not mp.get("complete") or _engine(str(plan.get("regime") or "")) != engine:
+            continue
+        geo = _trade_geometry(s)
+        if geo:
+            rows.append((geo, mp.get("bars") or []))
+    frac = min(max(float(getattr(settings, "POST_TP1_LOCK_FRAC", 0.0) or 0.0), 0.0), 1.0)
+    share = (float(getattr(settings, "TP1_PARTIAL_CLOSE_SHARE", 0.5))
+             if bool(getattr(settings, "TP1_PARTIAL_ENABLED", False)) else 0.0)
+
+    def run(k_of) -> list[float]:
+        res = []
+        for (s, d1, d2, cost), bars in rows:
+            k = min(1.0, max(0.05, k_of(s, d1)))
+            sp = s * k
+            r1, r2 = d1 / sp, d2 / sp
+            res.append(simulate(rescale(bars, k), r1=r1, r2=r2, lock_r=frac * r1,
+                                partial_share=share, cost_r=cost / sp))
+        return res
+
+    def summary(res: list[float]) -> dict:
+        h = len(res) // 2
+        m = lambda v: round(sum(v) / len(v), 4) if v else None  # noqa: E731
+        return {"n": len(res), "ev_r": m(res), "ev_r_halves": [m(res[:h]), m(res[h:])]}
+
+    min_r = float(getattr(settings, "TARGET_GEOMETRY_MIN_R", 1.0))
+    bad = [i for i, ((s, d1, *_), _b) in enumerate(rows) if d1 / s < min_r]
+    out = {"engine": engine, "trades": len(rows), "trades_tp1_below_stop": len(bad),
+           "lock_frac": frac, "partial_share": share, "by_k": {}}
+    for k in (1.0, 0.9, 0.8, 0.7, 0.6, 0.5):
+        out["by_k"][str(k)] = summary(run(lambda s, d1, k=k: k))
+    # правило: стоп не шире TP1/MIN_R (цель ≥ MIN_R) — только сделки, где он шире
+    capped = run(lambda s, d1: (d1 / min_r) / s)
+    base = run(lambda s, d1: 1.0)
+    out["stop_capped_to_tp1"] = {
+        "all": summary(capped),
+        "only_tp1_below_stop": summary([capped[i] for i in bad]),
+        "same_trades_actual_stop": summary([base[i] for i in bad]),
+    }
+    return out

@@ -273,3 +273,38 @@ def test_backfill_gives_up_after_three_empty_attempts(db, monkeypatch):
     for _ in range(5):
         mp.backfill(db, limit=10)
     assert s.plan_json["market_path"]["attempts"] == 3
+
+
+# ── отчёт по ширине стопа на ходе цены ──────────────────────────────────────
+
+def test_rescale_is_exact_for_a_tighter_stop():
+    bars = [[0.5, -0.4, 0.1], [0.6, -0.8, -0.5], [0.7, -1.0, -1.0]]
+    # стоп вдвое ближе: −0.4 исходных R = −0.8 новых; −0.8 исходных — касание
+    assert mp.rescale(bars, 0.5) == [[1.0, -0.8, 0.2], [1.2, -1.6, -1.0]]
+    with pytest.raises(ValueError):
+        mp.rescale(bars, 1.5)
+
+
+def test_stop_width_report_on_db(db, monkeypatch):
+    monkeypatch.setattr(settings, "ML_TRAIN_WINDOW_DAYS", 65.0, raising=False)
+    monkeypatch.setattr(settings, "POST_TP1_LOCK_FRAC", 1.0, raising=False)
+    monkeypatch.setattr(settings, "TP1_PARTIAL_ENABLED", False, raising=False)
+    monkeypatch.setattr(settings, "TARGET_GEOMETRY_MIN_R", 1.0, raising=False)
+    # лонг 100, исходный стоп 98 (2%), TP1 101.2 (0.6R), TP2 104: цена дошла
+    # до −0.5R (−1%), развернулась и прошла TP1 и TP2
+    for _ in range(4):
+        s = _closed(db)
+        s.tp_json = {"tp1": 101.2, "tp2": 104.0}
+        s.plan_json = {**s.plan_json, "market_path": {
+            "v": mp.PATH_VERSION, "complete": True, "entry": 100.0, "initial_stop": 98.0,
+            "bars": [[0.1, -0.5, -0.4], [0.7, -0.2, 0.6], [2.1, 0.7, 2.0]]}}
+    db.flush()
+    rep = mp.stop_width_report(db, engine="trend")
+    assert rep["trades"] == 4 and rep["trades_tp1_below_stop"] == 4
+    # исходный стоп: TP1 (0.6R) и TP2 (2R) взяты → ≈ +2R
+    assert rep["by_k"]["1.0"]["ev_r"] == pytest.approx(2.0 - 0.0012 * 100 / 2, abs=0.01)
+    # стоп 1.2% (= TP1): откат на −1% = −0.83R нового риска, не стоп → TP2 = 3.33R
+    cap = rep["stop_capped_to_tp1"]["only_tp1_below_stop"]
+    assert cap["n"] == 4 and cap["ev_r"] > 3.0
+    # стоп 0.5 × исходного (1%) — откат на −1% его касается → −1R
+    assert rep["by_k"]["0.5"]["ev_r"] < -0.9

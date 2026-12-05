@@ -525,6 +525,10 @@ services:
         value: "trend,crt"
       - key: TARGET_GEOMETRY_MIN_R
         value: "1.0"
+      # (#stop-cap-2026-12-05) стоп тренда не шире TP1 вместо отказа;
+      # включать после /analytics/stop-width-market (обе половины в плюс)
+      - key: TREND_STOP_CAP_MODE
+        value: "off"
       # (#late-entry-full-size-2026-12-04) поздний вход по RSI — полный размер
       - key: RSI_LATE_ENTRY_RISK_MULTIPLIER
         value: "1.0"

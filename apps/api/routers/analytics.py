@@ -287,6 +287,58 @@ def analytics_stop_width(window_hours: float = 2160.0, trade_mode: str | None = 
         db.close()
 
 
+@router.get("/market-paths", dependencies=[Depends(require_owner_action)])
+def analytics_market_paths():
+    """(#market-path-2026-12-04) Сколько траекторий по свечам собрано для гейта
+    достижимости — по движкам, с ошибками сбора."""
+    from collections import Counter
+    from datetime import datetime, timedelta, timezone
+
+    from core.config import settings
+    from models.signal import Signal
+    from services.market_path import _engine
+
+    db = SessionLocal()
+    try:
+        cutoff = datetime.now(timezone.utc) - timedelta(days=float(settings.ML_TRAIN_WINDOW_DAYS))
+        complete, incomplete, missing, errors = Counter(), Counter(), Counter(), Counter()
+        for s in db.query(Signal).filter(Signal.status == "closed", Signal.closed_at >= cutoff).all():
+            plan = s.plan_json if isinstance(s.plan_json, dict) else {}
+            eng = _engine(str(plan.get("regime") or ""))
+            mp = plan.get("market_path") if isinstance(plan.get("market_path"), dict) else None
+            if mp is None:
+                missing[eng] += 1
+            elif mp.get("complete"):
+                complete[eng] += 1
+            else:
+                incomplete[eng] += 1
+                errors[str(mp.get("error") or "unknown")] += 1
+        return {"window_days": float(settings.ML_TRAIN_WINDOW_DAYS),
+                "min_sample": int(settings.TP_REACH_MIN_SAMPLE),
+                "complete": dict(complete), "incomplete": dict(incomplete),
+                "not_collected_yet": dict(missing), "errors": dict(errors)}
+    finally:
+        db.close()
+
+
+@router.get("/stop-width-market", dependencies=[Depends(require_owner_action)])
+def analytics_stop_width_market(engine: str = "trend"):
+    """(#stop-width-market-2026-12-05) Стоп уже исходного — на ходе цены по
+    свечам, а не на наших траекториях (их обрывают наши же выходы).
+
+    by_k: стоп k × исходный, TP1/TP2 на тех же ценах, результат в R нового
+    риска по половинам. stop_capped_to_tp1: стоп не шире TP1 (цель ≥ 1R) —
+    отдельно на сделках, где TP1 был ближе стопа. Ничего не меняет.
+    """
+    from services.market_path import stop_width_report
+
+    db = SessionLocal()
+    try:
+        return stop_width_report(db, engine=engine)
+    finally:
+        db.close()
+
+
 @router.get("/tp1-distance", dependencies=[Depends(require_owner_action)])
 def analytics_tp1_distance(window_hours: float = 2160.0, trade_mode: str | None = None,
                            side: str | None = None, max_rows: int = 4000):

@@ -503,6 +503,15 @@ class RobotLoop:
                 tp1 = float(self._round_price(symbol, tp1))
                 tp2 = float(self._round_price(symbol, tp2))
 
+            # (#stop-cap-2026-12-05) стоп не шире TP1 — включается флагом после
+            # проверки на ходе цены (/analytics/stop-width-market)
+            from services import target_geometry as _tg_cap
+
+            _stop_cap = _tg_cap.cap_stop(side=result.action, entry=entry_price, stop=stop,
+                                         tp1=tp1, regime=str(result.regime or ""))
+            if _stop_cap.get("applied"):
+                stop = float(self._round_price(symbol, float(_stop_cap["stop"])))
+
             # (#market-path-2026-12-04) TP2 — не дальше уровня, который рынок
             # даёт: выбирается по ходу цены после похожих входов (свечи до
             # касания стопа). Только подтягивает цель стратегии, не отодвигает.
@@ -1575,6 +1584,7 @@ class RobotLoop:
                     # исходный стоп: после TP1 stop_price перезаписывается замком,
                     # а траектория по свечам меряется в R исходного стопа
                     "initial_stop": stop,
+                    "stop_cap": _stop_cap,
                     # (#momentum-late-2026-09-12) Вердикт гейта импульса — и в тени.
                     "momentum_gate": _momentum,
                     # (#expectancy-2026-07-27) ПРИЧИНА ВХОДА. Раньше не писалась
@@ -1792,6 +1802,10 @@ class RobotLoop:
             # иначе пред-проход делит бюджет на кандидатов, которых публикация отвергнет
             from services import target_geometry as _tg
 
+            _cap = _tg.cap_stop(side=result.action, entry=entry_price, stop=stop,
+                                tp1=tp1, regime=str(result.regime or ""))
+            if _cap.get("applied"):
+                stop = float(_cap["stop"])
             _geo = _tg.evaluate(side=result.action, entry=entry_price, stop=stop,
                                 tp1=tp1, tp2=tp2, regime=str(result.regime or ""))
             if _geo is not None and _geo.get("blocks"):
@@ -2129,4 +2143,4 @@ class RobotLoop:
             .first()
         )
 
-        return recent is None
+        return recent is None

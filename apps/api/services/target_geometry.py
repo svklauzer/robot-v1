@@ -79,3 +79,39 @@ def evaluate(*, side: str, entry: float, stop: float, tp1: float, tp2: float,
         "would_block": would_block,
         "blocks": current == "enforce" and would_block,
     }
+
+
+def cap_stop(*, side: str, entry: float, stop: float, tp1: float,
+             regime: str | None) -> dict:
+    """Стоп не шире первой цели (#stop-cap-2026-12-05).
+
+    Стоп тренда стоит за KAMA часовика (+буфер) и после растянутого входа
+    уходит на 1.4–2.4% при TP1 1.2–1.3% (лента 05.12: все шесть трендовых
+    кандидатов ночи отвергнуты гейтом геометрии). Вместо отказа стоп можно
+    подтянуть к TP1/MIN_R — тогда план оплачивает риск по построению.
+
+    Решение о включении — по /analytics/stop-width-market (ход цены по свечам,
+    поле stop_capped_to_tp1.only_tp1_below_stop против same_trades_actual_stop,
+    обе половины). До проверки TREND_STOP_CAP_MODE=off.
+    """
+    mode = str(getattr(settings, "TREND_STOP_CAP_MODE", "off") or "off").lower()
+    out = {"mode": mode, "applied": False, "stop": stop}
+    if mode not in ("shadow", "enforce") or _engine(regime) != "trend":
+        return out
+    try:
+        entry, stop, tp1 = float(entry), float(stop), float(tp1)
+    except (TypeError, ValueError):
+        return out
+    risk = abs(entry - stop)
+    is_long = str(side).lower() in ("long", "buy")
+    reward = (tp1 - entry) if is_long else (entry - tp1)
+    min_r = float(getattr(settings, "TARGET_GEOMETRY_MIN_R", 1.0))
+    if entry <= 0 or risk <= 0 or reward <= 0 or reward / risk >= min_r:
+        return out
+    new_risk = reward / min_r
+    new_stop = entry - new_risk if is_long else entry + new_risk
+    out.update({"would_apply": True, "stop_pct_before": round(risk / entry * 100, 4),
+                "stop_pct_after": round(new_risk / entry * 100, 4), "stop_capped": new_stop})
+    if mode == "enforce":
+        out.update({"applied": True, "stop": new_stop})
+    return out
