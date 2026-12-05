@@ -125,3 +125,15 @@ def test_grid_v2_routes_are_registered():
 
     paths = set(main.app.openapi()["paths"])
     assert "/grid/v2/backtest" in paths and "/grid/v2/compare" in paths
+
+
+def test_walk_forward_splits_grid_income_from_direction():
+    import math
+    cs = []
+    for i in range(4000):           # падение 30% + колебания: шорт-сетка «выигрывает» бетой
+        p = 100 * (1 - 0.3 * i / 4000) * (1 + 0.01 * math.sin(i / 10))
+        cs.append([i * 300000, p, p * 1.001, p * 0.999, p, 1])
+    rep = g.walk_forward(cs, fit_hours=24, run_hours=24, mode="short", leverage=1.0)
+    ab = rep["alpha_beta"]
+    assert ab["beta"] < 0 and ab["mean_underlying_pct"] < 0
+    assert set(rep["grids"][0]) >= {"underlying_pct", "return_pct"}

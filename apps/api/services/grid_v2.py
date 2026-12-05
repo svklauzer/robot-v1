@@ -376,6 +376,7 @@ def walk_forward(candles: list, *, bar_minutes: int = 5, fit_hours: float = 168.
         if not stopped_early:  # горизонт кончился — закрыть по рынку, как перезапуск сетки
             _close_all(st, float(seg[-1][4]), "horizon")
         out.append({"start_ts": int(candles[i][0]), "bars": st.bars,
+                    "underlying_pct": round((st.stop_price / price - 1.0) * 100.0, 4),
                     "spec": spec_dict(spec), **st.summary(st.stop_price)})
         i += st.bars + (cool_n if stopped_early else 0)
     rets = [g["return_pct"] for g in out]
@@ -387,8 +388,27 @@ def walk_forward(candles: list, *, bar_minutes: int = 5, fit_hours: float = 168.
     reasons: dict[str, int] = {}
     for g in out:
         reasons[g["stopped"] or "horizon"] = reasons.get(g["stopped"] or "horizon", 0) + 1
+    def fit(sel):
+        """Результат сетки = альфа + бета × ход цены за её жизнь (МНК).
+
+        Альфа — доход при нулевом ходе цены: заработок самой сетки. Бета —
+        ставка на направление; её плюс в падающем рынке — не перевес сетки."""
+        if len(sel) < 3:
+            return None
+        xs = [g["underlying_pct"] for g in sel]
+        ys = [g["return_pct"] for g in sel]
+        mx, my = sum(xs) / len(xs), sum(ys) / len(ys)
+        vx = sum((x - mx) ** 2 for x in xs)
+        beta = sum((x - mx) * (y - my) for x, y in zip(xs, ys)) / vx if vx > 0 else 0.0
+        alpha = my - beta * mx
+        res = [y - alpha - beta * x for x, y in zip(xs, ys)]
+        se = math.sqrt(sum(e * e for e in res) / max(1, len(res) - 2) / len(res))
+        return {"alpha_pct": round(alpha, 4), "alpha_se": round(se, 4), "beta": round(beta, 4),
+                "mean_underlying_pct": round(mx, 4)}
+
     return {
         "mode": mode, "leverage": leverage, "grids_run": len(out),
+        "alpha_beta": fit(out), "alpha_beta_halves": [fit(out[:h]), fit(out[h:])],
         "mean_return_pct": m(rets), "mean_return_pct_halves": [m(rets[:h]), m(rets[h:])],
         "compounded_return_pct": round((total - 1.0) * 100.0, 4),
         "worst_grid_pct": round(min(rets), 4) if rets else None,

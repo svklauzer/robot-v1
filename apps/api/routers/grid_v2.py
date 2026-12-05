@@ -6,8 +6,8 @@ from core.security import require_owner_action
 
 router = APIRouter(prefix="/grid/v2", tags=["grid-v2"])
 
-_GRID_FIELDS = ("start_ts", "bars", "return_pct", "grid_profit", "round_trips", "stopped",
-                "max_drawdown_pct")
+_GRID_FIELDS = ("start_ts", "bars", "return_pct", "underlying_pct", "grid_profit", "round_trips",
+                "stopped", "max_drawdown_pct")
 
 
 def _fees() -> dict:
