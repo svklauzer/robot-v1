@@ -1195,3 +1195,129 @@ def breadth_report(db, *, engine: str = "trend", window_min: float = 30.0) -> di
                                "second_half": cell([r for r in second if f(r)])}
                         for name, f in bands.items()}
     return out
+
+
+def _r_outcome(candles, i0, *, side, entry, risk_pct, target_pct, horizon_bars):
+    """R сделки от entry: стоп risk_pct, цель target_pct; стоп раньше цели в одной свече."""
+    is_long = side == "long"
+    last = None
+    for c in candles[i0:i0 + horizon_bars]:
+        hi, lo = float(c[2]), float(c[3])
+        fav = (hi - entry) / entry * 100 if is_long else (entry - lo) / entry * 100
+        adv = (entry - lo) / entry * 100 if is_long else (hi - entry) / entry * 100
+        if adv >= risk_pct:
+            return -1.0
+        if fav >= target_pct:
+            return target_pct / risk_pct
+        last = float(c[4])
+    if last is None:
+        return None
+    move = (last - entry) / entry * 100 if is_long else (entry - last) / entry * 100
+    return max(move / risk_pct, -1.0)
+
+
+def geometry_vol_report(db, *, days: float = 45.0, horizon_h: float = 24.0,
+                        candles_fn=None) -> dict:
+    """(#geometry-vol-2026-12-05) Кандидаты, отсечённые target_below_stop, по
+    волатильности.
+
+    TP1 живёт в коридоре TP1_MIN_PCT..TP1_MAX_PCT (в процентах), а стоп — за
+    KAMA часовика и растёт с волатильностью. Когда ATR растёт в разы, TP1
+    упирается в потолок и гейт «TP1 ≥ 1R» отсекает все трендовые планы.
+    Вопрос: при широком стопе кандидаты тоже проигрывают — или там другая
+    картина и гейт молчит из-за несогласованных единиц?
+
+    Вход — открытие 5m-свечи после события, стоп плана; цели: TP1 плана, 1R,
+    2R; без цели за горизонт — по закрытию. Нетто издержек в R. Повторы
+    (символ × сторона × час) схлопнуты. Полосы ширины стопа и половины окна —
+    отчётные, ничего не меняет.
+    """
+    from models.intelligence_event import IntelligenceEvent
+    from services import tp_reachability
+
+    since = datetime.now(timezone.utc) - timedelta(days=float(days))
+    rows = (db.query(IntelligenceEvent)
+            .filter(IntelligenceEvent.created_at >= since,
+                    IntelligenceEvent.decision.in_(("target_below_stop", "target_below_stop_shadow")),
+                    IntelligenceEvent.action.in_(("long", "short")))
+            .order_by(IntelligenceEvent.created_at.asc()).all())
+    seen, events = set(), []
+    for e in rows:
+        p = e.payload_json if isinstance(e.payload_json, dict) else {}
+        try:
+            entry, stop, tp1 = float(p["entry"]), float(p["stop"]), float(p["tp1"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        ts = e.created_at
+        if ts is None or entry <= 0:
+            continue
+        if ts.tzinfo is None:
+            ts = ts.replace(tzinfo=timezone.utc)
+        key = (e.symbol, e.action, int(ts.timestamp()) // 3600)
+        if key in seen:
+            continue
+        seen.add(key)
+        s_pct = abs(entry - stop) / entry * 100
+        t_pct = abs(tp1 - entry) / entry * 100
+        if s_pct <= 0 or t_pct <= 0:
+            continue
+        events.append((e.symbol, e.action, ts, s_pct, t_pct))
+    if candles_fn is None:
+        from services import candle_store
+
+        def candles_fn(sym):
+            return candle_store.get(sym, tf=TIMEFRAME, days=float(days) + 1.5)
+
+    horizon_bars = int(float(horizon_h) * 12)
+    cache: dict[str, list] = {}
+    recs = []
+    for sym, side, ts, s_pct, t_pct in events:
+        if sym not in cache:
+            try:
+                cache[sym] = candles_fn(sym) or []
+            except Exception:  # noqa: BLE001 — нет свечей: событие пропускается
+                cache[sym] = []
+        cs = cache[sym]
+        start = (int(ts.timestamp() * 1000) // BAR_MS + 1) * BAR_MS
+        i0 = next((i for i, c in enumerate(cs) if int(c[0]) >= start), None)
+        if i0 is None or i0 + horizon_bars > len(cs):
+            continue  # горизонт ещё не прошёл
+        entry = float(cs[i0][1])
+        cost_r = tp_reachability.round_trip_cost_pct(sym) / s_pct
+        rs = {}
+        for name, tgt in (("plan_tp1", t_pct), ("at_1r", s_pct), ("at_2r", 2 * s_pct)):
+            r = _r_outcome(cs, i0, side=side, entry=entry, risk_pct=s_pct, target_pct=tgt,
+                           horizon_bars=horizon_bars)
+            if r is None:
+                break
+            rs[name] = r - cost_r
+        else:
+            band = "stop<1.5%" if s_pct < 1.5 else "stop1.5-3%" if s_pct < 3.0 else "stop>=3%"
+            recs.append({"ts": ts, "side": side, "band": band, "day": ts.date().isoformat(),
+                         "t_over_s": t_pct / s_pct, **rs})
+    out = {"days": days, "horizon_h": horizon_h, "events_deduped": len(events),
+           "measured": len(recs), "groups": {}}
+    if not recs:
+        return out
+    cut = sorted(r["ts"] for r in recs)[len(recs) // 2]
+
+    def summ(v):
+        n = len(v)
+        res = {"n": n, "days_with_events": len({r["day"] for r in v}),
+               "median_tp1_over_stop": round(sorted(r["t_over_s"] for r in v)[n // 2], 3)}
+        for k in ("plan_tp1", "at_1r", "at_2r"):
+            res[f"avg_r_{k}"] = round(sum(r[k] for r in v) / n, 3)
+        return res
+
+    for band in ("stop<1.5%", "stop1.5-3%", "stop>=3%"):
+        for side in ("long", "short"):
+            v = [r for r in recs if r["band"] == band and r["side"] == side]
+            if not v:
+                continue
+            out["groups"][f"{side}.{band}"] = {
+                "all": summ(v),
+                "first_half": summ([r for r in v if r["ts"] < cut]) if any(r["ts"] < cut for r in v) else None,
+                "second_half": summ([r for r in v if r["ts"] >= cut]) if any(r["ts"] >= cut for r in v) else None,
+            }
+    out["split_at"] = cut.isoformat()
+    return out

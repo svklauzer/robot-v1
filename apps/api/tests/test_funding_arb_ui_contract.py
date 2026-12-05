@@ -29,8 +29,8 @@ def test_owner_nav_and_health_surface_funding_arbitrage():
 
     assert "href: \"/funding\"" in nav
     assert "Funding Arb" in nav
-    assert "Funding Arb Loop" in health
-    assert "HTX funding arb" in health
+    assert "Цикл funding-арбитража" in health
+    assert "Funding-арбитраж HTX" in health
     assert "funding_arb_loop" in health
 
 
@@ -62,7 +62,7 @@ def test_vip_delivery_sla_is_surfaced_exactly_once():
     assert "Telegram delivery 24h" in health
     assert "VIP SLA" in health
     assert "vip_sla_pct" in health
-    assert "VIP queued" in health
+    assert "VIP в очереди" in health
     assert "vip_queued" in health
 
     assert "vip_sla_pct" not in analytics, (
@@ -90,9 +90,9 @@ def test_analytics_page_surfaces_symbol_profitability_guard():
     page = (ROOT / "apps/web/app/analytics/page.tsx").read_text(encoding="utf-8")
 
     assert "/analytics/symbol-performance?lookback=12" in page
-    assert "Per-symbol profitability guard" in page
-    assert "Risk x" in page
-    assert "Failed setup" in page
+    assert "Защита по прибыльности символов" in page
+    assert "Риск ×" in page
+    assert "Провал сетапа" in page
     assert "symbolPerf?.blocked_count" in page
     assert "symbolPerf?.reduced_count" in page
 
@@ -100,7 +100,7 @@ def test_analytics_page_surfaces_symbol_profitability_guard():
 def test_analytics_page_surfaces_adaptive_mfe_capture_metrics():
     page = (ROOT / "apps/web/app/analytics/page.tsx").read_text(encoding="utf-8")
 
-    assert "MFE capture" in page
+    assert "Захват MFE" in page
     assert "mfe_capture_rate" in page
     assert "adaptive_mfe_capture_enabled" in page
 
@@ -108,7 +108,7 @@ def test_analytics_page_surfaces_adaptive_mfe_capture_metrics():
 def test_health_page_surfaces_ml_outcome_freshness_contract():
     page = (ROOT / "apps/web/app/health/page.tsx").read_text(encoding="utf-8")
 
-    assert "Latest logged" in page
+    assert "Последняя запись" in page
     assert "latest_logged_at" in page
     assert "latest_age_hours" in page
     assert "stale_after_hours" in page

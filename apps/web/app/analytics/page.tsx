@@ -211,8 +211,8 @@ export default function AnalyticsPage() {
             )}
           </Panel>
 
-          <Panel title="Profit gates" icon={<AlertTriangle size={18} />}>
-            <Metric label="Closed validation signals" value={`${validationGates?.closed_count ?? 0} / ${validationGates?.min_closed ?? readiness?.required_gates?.closed_validation_signals ?? 200}`} warn={!validationGates?.gates?.min_closed_outcomes} />
+          <Panel title="Гейты прибыли" icon={<AlertTriangle size={18} />}>
+            <Metric label="Закрытых для валидации" value={`${validationGates?.closed_count ?? 0} / ${validationGates?.min_closed ?? readiness?.required_gates?.closed_validation_signals ?? 200}`} warn={!validationGates?.gates?.min_closed_outcomes} />
             {/* (#analytics-window-2026-07-10) Без фолбэка на total: rolling-окно
                 (последние 50) и вся история — разные числа, подмена вводила бы
                 в заблуждение при недоступном validation-эндпоинте. */}
@@ -231,9 +231,9 @@ export default function AnalyticsPage() {
               good={validationGates?.gates?.no_phantom_fills_in_sample}
               warn={validationGates != null && !validationGates?.gates?.no_phantom_fills_in_sample}
             />
-            <Metric label="Failed setup" value={`${validationGates?.failed_setup_share_pct ?? 0}% / max ${validationGates?.failed_setup_max_pct ?? 35}%`} warn={!validationGates?.gates?.failed_setup_below_threshold} />
+            <Metric label="Провал сетапа" value={`${validationGates?.failed_setup_share_pct ?? 0}% / max ${validationGates?.failed_setup_max_pct ?? 35}%`} warn={!validationGates?.gates?.failed_setup_below_threshold} />
             <Metric label="Positive→Negative" value={`${validationGates?.positive_then_negative_rate_pct ?? 0}% / max ${validationGates?.positive_then_negative_max_pct ?? 25}%`} warn={!validationGates?.gates?.positive_then_negative_below_threshold} />
-            <Metric label="MFE capture enabled" value={readiness?.required_gates?.adaptive_mfe_capture_enabled ? "yes" : "no"} />
+            <Metric label="Захват MFE включён" value={readiness?.required_gates?.adaptive_mfe_capture_enabled ? "yes" : "no"} />
             {/* (#analytics-audit-2026-09-05) Строка «Telegram SLA min» убрана.
                 Она показывала ТРЕБОВАНИЕ (99%) и ни разу — фактическую доставку:
                 по ней нельзя было понять, пройден гейт или нет. Все остальные
@@ -437,12 +437,12 @@ export default function AnalyticsPage() {
                 tone={(expectancy.overall?.expectancy_usdt ?? 0) > 0 ? "good" : "bad"}
               />
               <MiniStat
-                label="Payoff"
+                label="Выплата"
                 value={expectancy.overall?.payoff_ratio ?? "—"}
                 tone={(expectancy.overall?.payoff_ratio ?? 0) >= 1 ? "good" : "bad"}
               />
               <MiniStat
-                label="Winrate"
+                label="Винрейт"
                 value={`${expectancy.overall?.winrate_pct ?? 0}%`}
                 tone="neutral"
               />
@@ -474,7 +474,7 @@ export default function AnalyticsPage() {
         <section className="rounded-2xl border border-yellow-900/70 bg-yellow-950/10 p-5">
           <div className="mb-4 flex flex-col gap-2 md:flex-row md:items-center md:justify-between">
             <div>
-              <h2 className="text-xl font-semibold text-yellow-200">Per-symbol profitability guard</h2>
+              <h2 className="text-xl font-semibold text-yellow-200">Защита по прибыльности символов</h2>
               <p className="text-sm text-yellow-100/60">
                 История по символам за {symbolPerf?.window_hours ? `${Math.round(symbolPerf.window_hours / 24)} дн.` : "30 дн."} (витрина).
                 «no_history» = нет закрытий в окне; живой guard судит по 24ч. Решения публикации тут НЕ меняются.
@@ -496,11 +496,11 @@ export default function AnalyticsPage() {
                     {item.classification}
                   </span>
                 </div>
-                <Metric label="Reason" value={symbolReasonLabel(item.reason)} />
+                <Metric label="Причина" value={symbolReasonLabel(item.reason)} />
                 <Metric label="Closed (окно)" value={item.closed_count ?? 0} />
-                <Metric label="Risk x" value={item.risk_multiplier} />
-                <Metric label="Net PnL" value={`${item.total_net_pnl} USDT`} />
-                <Metric label="Failed setup" value={item.failed_setup_count} />
+                <Metric label="Риск ×" value={item.risk_multiplier} />
+                <Metric label="Чистый итог" value={`${item.total_net_pnl} USDT`} />
+                <Metric label="Провал сетапа" value={item.failed_setup_count} />
                 <p className="mt-3 text-xs text-yellow-50/70">{item.action}</p>
               </div>
             ))}
@@ -625,22 +625,22 @@ export default function AnalyticsPage() {
 
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
             <div className="rounded-xl border border-red-900/60 bg-black/20 p-4">
-              <h3 className="mb-3 font-semibold text-red-100">Worst symbols</h3>
+              <h3 className="mb-3 font-semibold text-red-100">Худшие символы</h3>
               {(rootCause?.worst_symbols || []).slice(0, 5).map((item: any) => (
                 <Metric key={item.key} label={`${item.key} (${item.count})`} value={`${item.net_pnl_usdt} USDT`} />
               ))}
             </div>
 
             <div className="rounded-xl border border-red-900/60 bg-black/20 p-4">
-              <h3 className="mb-3 font-semibold text-red-100">Lifecycle leak</h3>
+              <h3 className="mb-3 font-semibold text-red-100">Утечки в сопровождении</h3>
               <Metric label="Positive→Negative" value={`${rootCause?.metrics?.positive_then_negative_rate ?? 0}%`} />
-              <Metric label="Avg MFE" value={`${rootCause?.metrics?.avg_mfe_pct ?? "-"}%`} />
-              <Metric label="Avg missed" value={`${rootCause?.metrics?.avg_missed_profit_pct ?? "-"}%`} />
+              <Metric label="Ср. MFE" value={`${rootCause?.metrics?.avg_mfe_pct ?? "-"}%`} />
+              <Metric label="Ср. недобор" value={`${rootCause?.metrics?.avg_missed_profit_pct ?? "-"}%`} />
               <Metric label="Net по причине (вся выборка)" value={`${rootCause?.target_net_pnl_usdt ?? 0} USDT`} />
             </div>
 
             <div className="rounded-xl border border-red-900/60 bg-black/20 p-4">
-              <h3 className="mb-3 font-semibold text-red-100">Actions</h3>
+              <h3 className="mb-3 font-semibold text-red-100">Что делать</h3>
               <div className="space-y-2 text-sm text-red-50/80">
                 {(rootCause?.recommendations || []).map((item: string, idx: number) => (
                   <div key={idx} className="rounded-lg border border-red-900/50 bg-black/20 p-2">{item}</div>
@@ -773,9 +773,9 @@ function DepthBucket({ title, data, tone }: { title: string; data: any; tone: "o
     <div className={`rounded-xl border ${border} bg-black/20 p-4`}>
       <h3 className="mb-3 font-semibold text-sky-100">{title}</h3>
       <Metric label="Сделок" value={count} />
-      <Metric label="Net PnL" value={`${data?.net_pnl_usdt ?? 0} USDT`} warn={(data?.net_pnl_usdt ?? 0) < 0} />
+      <Metric label="Чистый итог" value={`${data?.net_pnl_usdt ?? 0} USDT`} warn={(data?.net_pnl_usdt ?? 0) < 0} />
       <Metric label="Средний результат" value={data?.avg_pnl_usdt != null ? `${data.avg_pnl_usdt} USDT` : "—"} warn={(data?.avg_pnl_usdt ?? 0) < 0} />
-      <Metric label="Winrate" value={data?.winrate_pct != null ? `${data.winrate_pct}%` : "—"} />
+      <Metric label="Винрейт" value={data?.winrate_pct != null ? `${data.winrate_pct}%` : "—"} />
     </div>
   );
 }

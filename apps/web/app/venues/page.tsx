@@ -180,8 +180,8 @@ export default function VenuesPage() {
                   <th className="px-2 py-1">Вход</th>
                   <th className="px-2 py-1">Спред входа</th>
                   <th className="px-2 py-1">Причина закрытия</th>
-                  <th className="px-2 py-1">Carry</th>
-                  <th className="px-2 py-1">Realized</th>
+                  <th className="px-2 py-1">Перенос</th>
+                  <th className="px-2 py-1">Реализовано</th>
                 </tr>
               </thead>
               <tbody>
@@ -230,7 +230,7 @@ export default function VenuesPage() {
               <tr>
                 <th className="px-2 py-2">Символ</th>
                 <th className="px-2 py-2">Avg, % год.</th>
-                <th className="px-2 py-2">Min / Max</th>
+                <th className="px-2 py-2">Мин / Макс</th>
                 <th className="px-2 py-2">Устойчивость</th>
                 <th className="px-2 py-2">Сейчас</th>
                 <th className="px-2 py-2">Направление</th>

@@ -107,10 +107,10 @@ export default function PositionsPage() {
             означает отфильтрованные строки. Здесь число другое — сколько
             вообще загружено (эндпоинт отдаёт последние 500). */}
         <SummaryCard title="Загружено строк" value={summary.total} />
-        <SummaryCard title="Active/Open" value={summary.active} tone={summary.active > 0 ? "good" : "warn"} />
-        <SummaryCard title="Open unrealized" value={`${summary.openUnrealized.toFixed(2)} USDT`} tone={summary.openUnrealized < 0 ? "bad" : "good"} />
+        <SummaryCard title="Активные/открытые" value={summary.active} tone={summary.active > 0 ? "good" : "warn"} />
+        <SummaryCard title="Нереализовано" value={`${summary.openUnrealized.toFixed(2)} USDT`} tone={summary.openUnrealized < 0 ? "bad" : "good"} />
         <SummaryCard title="Net PnL (реализ., вся история)" value={summary.hasSummary ? `${summary.realizedNet.toFixed(2)} USDT` : "—"} tone={summary.realizedNet < 0 ? "bad" : "good"} />
-        <SummaryCard title="Latest signal" value={summary.lastSignalId === "-" ? "-" : `#${summary.lastSignalId}`} />
+        <SummaryCard title="Последний сигнал" value={summary.lastSignalId === "-" ? "-" : `#${summary.lastSignalId}`} />
       </section>
 
       <section className="rounded-2xl border border-emerald-900 bg-black/30 p-5">
@@ -170,15 +170,15 @@ export default function PositionsPage() {
             <thead className="border-b border-emerald-900 bg-emerald-950/40 text-emerald-200">
               <tr>
                 <th className="px-4 py-3">ID</th>
-                <th className="px-4 py-3">Symbol</th>
-                <th className="px-4 py-3">Side</th>
-                <th className="px-4 py-3">Qty</th>
-                <th className="px-4 py-3">Entry</th>
-                <th className="px-4 py-3">Mark</th>
+                <th className="px-4 py-3">Символ</th>
+                <th className="px-4 py-3">Сторона</th>
+                <th className="px-4 py-3">Объём</th>
+                <th className="px-4 py-3">Вход</th>
+                <th className="px-4 py-3">Марк-цена</th>
                 <th className="px-4 py-3">PnL</th>
-                <th className="px-4 py-3">Status</th>
-                <th className="px-4 py-3">Signal</th>
-                <th className="px-4 py-3">Exchange</th>
+                <th className="px-4 py-3">Статус</th>
+                <th className="px-4 py-3">Сигнал</th>
+                <th className="px-4 py-3">Биржа</th>
               </tr>
             </thead>
             <tbody>

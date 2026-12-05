@@ -219,21 +219,21 @@ export default function FundingArbPage() {
       {/* ── Stats row ── */}
       <section className="grid grid-cols-2 gap-4 md:grid-cols-3 xl:grid-cols-6">
         <StatCard
-          title="Engine"
+          title="Движок"
           value={summary?.enabled ? "enabled" : "disabled"}
           good={summary?.enabled}
           warn={!summary?.enabled}
           sub={summary?.auto_open_paper ? "auto-open ON" : "manual only"}
         />
-        <StatCard title="Symbols" value={(summary?.symbols || []).join(", ") || "-"} />
+        <StatCard title="Символы" value={(summary?.symbols || []).join(", ") || "-"} />
         <StatCard
-          title="Candidates"
+          title="Кандидаты"
           value={candidates.length}
           good={candidates.length > 0}
           sub="positive edge"
         />
         <StatCard
-          title="Open hedges"
+          title="Открытые хеджи"
           value={openPositions.length}
           warn={openPositions.length > 0}
           sub={`of ${summary?.open_positions ?? "?"} total`}
@@ -244,7 +244,7 @@ export default function FundingArbPage() {
             арбитраже не по чему — и это должно быть видно на экране, а не только
             в JSON. */}
         <StatCard
-          title="Realized P&L"
+          title="Реализованный итог"
           value={`${fmt(summary?.realized_pnl)} USDT`}
           good={(summary?.measured_trades ?? 0) > 0 && (summary?.realized_pnl ?? 0) > 0}
           warn={(summary?.measured_trades ?? 0) === 0}
@@ -274,7 +274,7 @@ export default function FundingArbPage() {
 
             Пока измеренных сделок нет, зелёного здесь быть не может. */}
         <StatCard
-          title="Total P&L est."
+          title="Итог (оценка)"
           value={`${fmt(totalPnl)} USDT`}
           good={(summary?.measured_trades ?? 0) > 0 && totalPnl > 0}
           warn={(summary?.measured_trades ?? 0) === 0 || totalPnl < 0}
@@ -327,20 +327,20 @@ export default function FundingArbPage() {
             </button>
           </div>
           <div className="grid grid-cols-2 gap-3 text-sm md:grid-cols-5">
-            <Metric label="Status" value={lastSmoke.status || "?"} good={lastSmoke.status === "ok"} />
-            <Metric label="Periods" value={lastSmoke.position?.funding_periods ?? "-"} />
+            <Metric label="Статус" value={lastSmoke.status || "?"} good={lastSmoke.status === "ok"} />
+            <Metric label="Периодов" value={lastSmoke.position?.funding_periods ?? "-"} />
             <Metric
-              label="Funding earned"
+              label="Получено funding"
               value={`${fmt(lastSmoke.position?.funding_collected)} USDT`}
               good={(lastSmoke.position?.funding_collected ?? 0) > 0}
             />
             <Metric
-              label="Fees paid"
+              label="Уплачено комиссий"
               value={`${fmt(lastSmoke.position?.fees_paid)} USDT`}
               warn
             />
             <Metric
-              label="Realized P&L"
+              label="Реализованный итог"
               value={`${fmt(lastSmoke.position?.realized_pnl)} USDT`}
               good={(lastSmoke.position?.realized_pnl ?? 0) > 0}
               warn={(lastSmoke.position?.realized_pnl ?? 0) < 0}
@@ -403,17 +403,17 @@ export default function FundingArbPage() {
             <table className="min-w-full text-left text-sm">
               <thead className="text-xs text-emerald-100/40">
                 <tr className="border-b border-emerald-950">
-                  <th className="py-2 pr-3">Status</th>
-                  <th className="py-2 pr-3">Symbol</th>
+                  <th className="py-2 pr-3">Статус</th>
+                  <th className="py-2 pr-3">Символ</th>
                   <th className="py-2 pr-3 text-right">Funding/8h</th>
-                  <th className="py-2 pr-3 text-right">Annualized</th>
-                  <th className="py-2 pr-3 text-right">Basis</th>
-                  <th className="py-2 pr-3 text-right">Net yield/period</th>
-                  <th className="py-2 pr-3 text-right">Break-even</th>
-                  <th className="py-2 pr-3 text-right">Ann. net yield</th>
-                  <th className="py-2 pr-3">Spot / Swap</th>
-                  <th className="py-2 pr-3">Next funding</th>
-                  <th className="py-2">Action</th>
+                  <th className="py-2 pr-3 text-right">Годовых</th>
+                  <th className="py-2 pr-3 text-right">Базис</th>
+                  <th className="py-2 pr-3 text-right">Чистый доход/период</th>
+                  <th className="py-2 pr-3 text-right">Окупаемость</th>
+                  <th className="py-2 pr-3 text-right">Чистых годовых</th>
+                  <th className="py-2 pr-3">Спот / своп</th>
+                  <th className="py-2 pr-3">Следующий funding</th>
+                  <th className="py-2">Действие</th>
                 </tr>
               </thead>
               <tbody>
@@ -575,10 +575,10 @@ function PositionCard({ item, isOpen }: { item: any; isOpen: boolean }) {
       </div>
 
       <div className="grid grid-cols-2 gap-2 text-xs md:grid-cols-4">
-        <Metric label="Notional" value={`${fmt(item.notional_usdt)} USDT`} />
-        <Metric label="Entry funding" value={fmtPct(item.entry_funding_rate_pct)} />
+        <Metric label="Номинал" value={`${fmt(item.notional_usdt)} USDT`} />
+        <Metric label="Ставка на входе" value={fmtPct(item.entry_funding_rate_pct)} />
         <Metric
-          label="Funding earned"
+          label="Получено funding"
           value={item.funding_collected != null ? `${fmt(item.funding_collected)} USDT` : "—"}
           good={(item.funding_collected ?? 0) > 0 && item.accrual_method === "per_period"}
         />
@@ -599,15 +599,15 @@ function PositionCard({ item, isOpen }: { item: any; isOpen: boolean }) {
           good={item.accrual_method === "per_period"}
         />
         <Metric
-          label="Realized"
+          label="Реализовано"
           value={item.realized_pnl != null ? `${fmt(item.realized_pnl)} USDT` : "—"}
           good={(item.realized_pnl ?? 0) > 0}
           warn={(item.realized_pnl ?? 0) < 0}
         />
-        <Metric label="Periods" value={item.funding_periods ?? "—"} />
-        <Metric label="Fees paid" value={`${fmt(item.fees_paid)} USDT`} />
-        <Metric label="Spot entry" value={fmt(item.spot_entry_price)} />
-        <Metric label="Swap entry" value={fmt(item.swap_entry_price)} />
+        <Metric label="Периодов" value={item.funding_periods ?? "—"} />
+        <Metric label="Уплачено комиссий" value={`${fmt(item.fees_paid)} USDT`} />
+        <Metric label="Вход спот" value={fmt(item.spot_entry_price)} />
+        <Metric label="Вход своп" value={fmt(item.swap_entry_price)} />
       </div>
 
       <div className="mt-3 text-xs text-emerald-100/35">

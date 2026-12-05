@@ -392,6 +392,20 @@ def analytics_blocked_outcomes(hours: float = 48.0, box_pct: float = 1.2, horizo
         db.close()
 
 
+@router.get("/geometry-vol", dependencies=[Depends(require_owner_action)])
+def analytics_geometry_vol(days: float = 45.0, horizon_h: float = 24.0):
+    """(#geometry-vol-2026-12-05) Кандидаты target_below_stop по ширине стопа:
+    R при цели TP1 плана / 1R / 2R, по половинам окна. Ничего не меняет."""
+    from services.market_path import geometry_vol_report
+
+    db = SessionLocal()
+    try:
+        return geometry_vol_report(db, days=min(max(days, 1.0), 90.0),
+                                   horizon_h=min(max(horizon_h, 1.0), 48.0))
+    finally:
+        db.close()
+
+
 @router.get("/signal-entry", dependencies=[Depends(require_owner_action)])
 def analytics_signal_entry():
     """(#signal-path-2026-12-05) Исполненные и неисполненные сигналы — ход цены

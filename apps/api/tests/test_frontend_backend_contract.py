@@ -855,7 +855,8 @@ def test_the_funding_total_inherits_the_caveat_of_its_parts():
     """
     page = _rendered(_read(WEB / "app/funding/page.tsx"))
 
-    block = page[page.index('title="Total P&L est."'):]
+    # (#ui-sync-2026-12-05) подпись переведена: «Итог (оценка)»
+    block = page[page.index('title="Итог (оценка)"'):]
     block = block[:block.index("/>")]
 
     assert "measured_trades" in block, "итог снова не смотрит на наличие измеренных сделок"

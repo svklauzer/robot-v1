@@ -117,9 +117,9 @@ export default function OrderbookPage() {
       )}
 
       <section className="grid grid-cols-2 gap-4 md:grid-cols-4">
-        <Card title="Depth feed" value={ob?.enabled ? (feedAlive ? "LIVE" : "STALE") : "OFF"} sub={freshAge != null ? `age ${Number(freshAge).toFixed(2)}s` : "no data"} tone={ob?.enabled ? (feedAlive ? "good" : "bad") : "warn"} />
-        <Card title="Books" value={ob?.stats?.books ?? 0} sub={`gate ${ob?.gate_entries ? "on" : "off"} · exit ${ob?.accelerate_exits ? "on" : "off"}`} />
-        <Card title="ML dataset" value={`${mlCount} / ${mlTarget}`} sub={`win ${ml?.winrate_pct ?? "—"}%`} tone={mlCount >= mlTarget ? "good" : "warn"} icon={<Database size={16} />} />
+        <Card title="Поток стакана" value={ob?.enabled ? (feedAlive ? "LIVE" : "STALE") : "OFF"} sub={freshAge != null ? `age ${Number(freshAge).toFixed(2)}s` : "no data"} tone={ob?.enabled ? (feedAlive ? "good" : "bad") : "warn"} />
+        <Card title="Книги" value={ob?.stats?.books ?? 0} sub={`gate ${ob?.gate_entries ? "on" : "off"} · exit ${ob?.accelerate_exits ? "on" : "off"}`} />
+        <Card title="Датасет ML" value={`${mlCount} / ${mlTarget}`} sub={`win ${ml?.winrate_pct ?? "—"}%`} tone={mlCount >= mlTarget ? "good" : "warn"} icon={<Database size={16} />} />
         <Card title="ML depth-фичи" value={ml?.with_entry_depth ?? 0} sub={`regime ${ml?.with_regime ?? 0} · last ${ml?.last_reason || "-"}`} tone={(ml?.with_entry_depth ?? 0) > 0 ? "good" : "warn"} />
       </section>
 
@@ -136,15 +136,15 @@ export default function OrderbookPage() {
           <table className="w-full min-w-[860px] text-left text-sm">
             <thead className="border-b border-emerald-900 bg-emerald-950/40 text-emerald-200">
               <tr>
-                <th className="px-4 py-3">Symbol</th>
-                <th className="px-4 py-3">Spread %</th>
+                <th className="px-4 py-3">Символ</th>
+                <th className="px-4 py-3">Спред %</th>
                 <th className="px-4 py-3">OBI</th>
-                <th className="px-4 py-3">Bid wall</th>
-                <th className="px-4 py-3">Ask wall</th>
+                <th className="px-4 py-3">Стена bid</th>
+                <th className="px-4 py-3">Стена ask</th>
                 <th className="px-4 py-3">CVD ratio</th>
-                <th className="px-4 py-3">Trades</th>
-                <th className="px-4 py-3">Age</th>
-                <th className="px-4 py-3">Short gate</th>
+                <th className="px-4 py-3">Сделок</th>
+                <th className="px-4 py-3">Возраст</th>
+                <th className="px-4 py-3">Гейт шорта</th>
               </tr>
             </thead>
             <tbody>

@@ -137,7 +137,7 @@ export default function HealthPage() {
     <AppShell>
       <header className="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
         <div>
-          <h1 className="text-3xl font-bold text-emerald-300">System Health</h1>
+          <h1 className="text-3xl font-bold text-emerald-300">Здоровье системы</h1>
           <p className="mt-2 text-sm text-emerald-100/70">
             Технический мониторинг: API и фоновые циклы, связность рынка и биржи,
             предохранители live-safety, конверты капитала, исходящая сеть и блокеры go-live.
@@ -179,8 +179,8 @@ export default function HealthPage() {
 
       <section className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-6">
         <HealthCard icon={<Database size={18} />} title="API" value={health?.api?.ok ? "online" : "offline"} status={health?.api?.ok ? "good" : "bad"} subtitle={`${health?.api?.env || "-"} / ${health?.api?.mode || "-"}`} />
-        <HealthCard icon={<Bot size={18} />} title="Bot" value={bot?.status || "-"} status={bot?.status === "running" ? "good" : "warn"} subtitle={bot?.mode || "-"} />
-        <HealthCard icon={<Wifi size={18} />} title="Market" value={market?.ok ? "online" : "offline"} status={market?.ok ? "good" : "bad"} subtitle={`${market?.source || "-"} / ${formatNumber(market?.last)}`} />
+        <HealthCard icon={<Bot size={18} />} title="Робот" value={bot?.status || "-"} status={bot?.status === "running" ? "good" : "warn"} subtitle={bot?.mode || "-"} />
+        <HealthCard icon={<Wifi size={18} />} title="Рынок" value={market?.ok ? "online" : "offline"} status={market?.ok ? "good" : "bad"} subtitle={`${market?.source || "-"} / ${formatNumber(market?.last)}`} />
         {/* (#okx-satellite-2026-09-02) Какая биржа торгует сейчас + не осталось
             ли чего-то открытого на другой (см. exchange_switch_guard).
             Подстановка «htx» при отсутствии поля убрана: торгует OKX, то есть
@@ -188,7 +188,7 @@ export default function HealthPage() {
             карточка и стоит. */}
         <HealthCard
           icon={<Radio size={18} />}
-          title="Exchange"
+          title="Биржа"
           value={health?.active_exchange ? String(health.active_exchange).toUpperCase() : "—"}
           status={health?.exchange_switch?.safe === false ? "bad" : "good"}
           subtitle={
@@ -199,31 +199,31 @@ export default function HealthPage() {
         />
         <HealthCard
           icon={<ShieldCheck size={18} />}
-          title="Readiness"
+          title="Готовность"
           value={readinessStatus}
           status={readinessStatus === "ready" ? "good" : production?.ready ? "warn" : "bad"}
           subtitle={`${blockers.length} blockers · ${warnings.length} warnings`}
         />
-        <HealthCard icon={<ShieldAlert size={18} />} title="Live safety" value={liveSafety?.blocked ? "blocked" : "clear"} status={liveSafety?.blocked ? "bad" : "good"} subtitle={`day loss ${liveSafety?.daily_loss_pct ?? 0}% / max ${liveSafety?.max_daily_loss_pct ?? "-"}%`} />
+        <HealthCard icon={<ShieldAlert size={18} />} title="Безопасность live" value={liveSafety?.blocked ? "blocked" : "clear"} status={liveSafety?.blocked ? "bad" : "good"} subtitle={`day loss ${liveSafety?.daily_loss_pct ?? 0}% / max ${liveSafety?.max_daily_loss_pct ?? "-"}%`} />
       </section>
 
       <section className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-6">
-        <Panel title="Background loops">
-          <LoopRow title="Robot Loop" enabled={loops?.robot_loop?.enabled} created={loops?.robot_loop?.task_created} done={loops?.robot_loop?.task_done} />
-          <LoopRow title="Subscription Loop" enabled={loops?.subscription_loop?.enabled} created={loops?.subscription_loop?.task_created} done={loops?.subscription_loop?.task_done} />
-          <LoopRow title="Telegram Delivery" enabled={loops?.telegram_delivery_loop?.enabled} created={loops?.telegram_delivery_loop?.task_created} done={loops?.telegram_delivery_loop?.task_done} />
-          <LoopRow title="Payment Reconciliation" enabled={loops?.payment_reconciliation_loop?.enabled} created={loops?.payment_reconciliation_loop?.task_created} done={loops?.payment_reconciliation_loop?.task_done} />
-          <LoopRow title="Funding Arb Loop" enabled={loops?.funding_arb_loop?.enabled} created={loops?.funding_arb_loop?.task_created} done={loops?.funding_arb_loop?.task_done} />
+        <Panel title="Фоновые циклы">
+          <LoopRow title="Торговый цикл" enabled={loops?.robot_loop?.enabled} created={loops?.robot_loop?.task_created} done={loops?.robot_loop?.task_done} />
+          <LoopRow title="Цикл подписок" enabled={loops?.subscription_loop?.enabled} created={loops?.subscription_loop?.task_created} done={loops?.subscription_loop?.task_done} />
+          <LoopRow title="Доставка Telegram" enabled={loops?.telegram_delivery_loop?.enabled} created={loops?.telegram_delivery_loop?.task_created} done={loops?.telegram_delivery_loop?.task_done} />
+          <LoopRow title="Сверка платежей" enabled={loops?.payment_reconciliation_loop?.enabled} created={loops?.payment_reconciliation_loop?.task_created} done={loops?.payment_reconciliation_loop?.task_done} />
+          <LoopRow title="Цикл funding-арбитража" enabled={loops?.funding_arb_loop?.enabled} created={loops?.funding_arb_loop?.task_created} done={loops?.funding_arb_loop?.task_done} />
           {/* (#okx-funding-2026-09-12) Наблюдение ставок HTX/OKX — только чтение,
               идёт и при выключенном арбитраже: без него экономику не по чему считать. */}
-          <LoopRow title="Funding Observe (HTX/OKX)" enabled={loops?.funding_observe_loop?.enabled} created={loops?.funding_observe_loop?.task_created} done={loops?.funding_observe_loop?.task_done} />
+          <LoopRow title="Наблюдение ставок (HTX/OKX)" enabled={loops?.funding_observe_loop?.enabled} created={loops?.funding_observe_loop?.task_created} done={loops?.funding_observe_loop?.task_done} />
         </Panel>
 
-        <Panel title="Live safety">
-          <InfoRow label="Kill switch" value={liveSafety?.kill_switch_enabled ? "enabled" : "disabled"} danger={liveSafety?.kill_switch_enabled} />
+        <Panel title="Безопасность live">
+          <InfoRow label="Аварийный стоп" value={liveSafety?.kill_switch_enabled ? "enabled" : "disabled"} danger={liveSafety?.kill_switch_enabled} />
           <InfoRow label="24h Net PnL" value={`${liveSafety?.daily_net_pnl_usdt ?? 0} USDT`} danger={(liveSafety?.daily_net_pnl_usdt ?? 0) < 0} />
-          <InfoRow label="Daily loss" value={`${liveSafety?.daily_loss_pct ?? 0}%`} danger={liveSafety?.daily_loss_blocked} />
-          <InfoRow label="Max daily loss" value={`${liveSafety?.max_daily_loss_pct ?? "-"}%`} />
+          <InfoRow label="Убыток за день" value={`${liveSafety?.daily_loss_pct ?? 0}%`} danger={liveSafety?.daily_loss_blocked} />
+          <InfoRow label="Лимит убытка за день" value={`${liveSafety?.max_daily_loss_pct ?? "-"}%`} />
           {/* (#max-trades-per-day-2026-07-25) Дневной лимит УБЫТКА не ловит чурн:
               серия мелких перезаходов не пробивает −3%, но выедает депозит
               комиссиями. Второй предохранитель — по числу сделок. */}
@@ -236,18 +236,18 @@ export default function HealthPage() {
             }
             danger={liveSafety?.trade_count_blocked}
           />
-          {liveSafety?.kill_switch_reason && <InfoRow label="Reason" value={liveSafety.kill_switch_reason} danger={liveSafety?.kill_switch_enabled} />}
-          {killSwitchSmoke && <InfoRow label="Smoke" value={killSwitchSmoke?.status === "ok" ? "passed dry-run" : (killSwitchSmoke?.error || "failed")} danger={killSwitchSmoke?.status !== "ok"} />}
+          {liveSafety?.kill_switch_reason && <InfoRow label="Причина" value={liveSafety.kill_switch_reason} danger={liveSafety?.kill_switch_enabled} />}
+          {killSwitchSmoke && <InfoRow label="Проверка" value={killSwitchSmoke?.status === "ok" ? "passed dry-run" : (killSwitchSmoke?.error || "failed")} danger={killSwitchSmoke?.status !== "ok"} />}
         </Panel>
 
-        <Panel title="ML outcomes">
-          <InfoRow label="Status" value={mlOutcomes?.freshness_status || mlOutcomes?.status || "unknown"} danger={Boolean(mlOutcomes?.stale) || !["ok", "empty"].includes(mlOutcomes?.status)} />
-          <InfoRow label="Rows" value={mlOutcomes?.total ?? 0} />
-          <InfoRow label="Latest logged" value={formatDate(mlOutcomes?.latest_logged_at)} danger={Boolean(mlOutcomes?.stale)} />
-          <InfoRow label="Age" value={mlOutcomes?.latest_age_hours == null ? "-" : `${mlOutcomes.latest_age_hours}h / ${mlOutcomes.latest_age_days ?? "-"}d`} danger={Boolean(mlOutcomes?.stale)} />
-          <InfoRow label="Stale after" value={`${mlOutcomes?.stale_after_hours ?? 72}h`} />
-          <InfoRow label="Parse errors" value={mlOutcomes?.parse_errors ?? 0} danger={(mlOutcomes?.parse_errors ?? 0) > 0} />
-          <InfoRow label="Source" value={shortPath(mlOutcomes?.source_path)} />
+        <Panel title="Исходы для ML">
+          <InfoRow label="Статус" value={mlOutcomes?.freshness_status || mlOutcomes?.status || "unknown"} danger={Boolean(mlOutcomes?.stale) || !["ok", "empty"].includes(mlOutcomes?.status)} />
+          <InfoRow label="Строк" value={mlOutcomes?.total ?? 0} />
+          <InfoRow label="Последняя запись" value={formatDate(mlOutcomes?.latest_logged_at)} danger={Boolean(mlOutcomes?.stale)} />
+          <InfoRow label="Возраст" value={mlOutcomes?.latest_age_hours == null ? "-" : `${mlOutcomes.latest_age_hours}h / ${mlOutcomes.latest_age_days ?? "-"}d`} danger={Boolean(mlOutcomes?.stale)} />
+          <InfoRow label="Устаревает через" value={`${mlOutcomes?.stale_after_hours ?? 72}h`} />
+          <InfoRow label="Ошибки разбора" value={mlOutcomes?.parse_errors ?? 0} danger={(mlOutcomes?.parse_errors ?? 0) > 0} />
+          <InfoRow label="Источник" value={shortPath(mlOutcomes?.source_path)} />
         </Panel>
 
         <Panel title="Telegram delivery 24h">
@@ -256,13 +256,13 @@ export default function HealthPage() {
               молчит, это читается как безупречная доставка. */}
           <InfoRow label="SLA" value={tgDelivered ? `${delivery?.sla_pct ?? "-"}%` : "— (доставок не было)"} />
           <InfoRow label="VIP SLA" value={tgVipDelivered ? `${delivery?.vip_sla_pct ?? "-"}%` : "— (доставок не было)"} danger={(delivery?.vip_failed ?? 0) > 0} />
-          <InfoRow label="Sent" value={delivery?.sent ?? 0} />
-          <InfoRow label="VIP sent" value={delivery?.vip_sent ?? 0} />
-          <InfoRow label="Queued" value={delivery?.queued ?? 0} danger={(delivery?.queued ?? 0) > 0} />
-          <InfoRow label="VIP queued" value={delivery?.vip_queued ?? 0} danger={(delivery?.vip_queued ?? 0) > 0} />
-          <InfoRow label="Retryable" value={delivery?.retryable ?? 0} danger={(delivery?.retryable ?? 0) > 0} />
-          <InfoRow label="Failed" value={delivery?.failed ?? 0} danger={(delivery?.failed ?? 0) > 0} />
-          {delivery?.last_error && <InfoRow label="Last error" value={delivery.last_error} danger />}
+          <InfoRow label="Отправлено" value={delivery?.sent ?? 0} />
+          <InfoRow label="VIP отправлено" value={delivery?.vip_sent ?? 0} />
+          <InfoRow label="В очереди" value={delivery?.queued ?? 0} danger={(delivery?.queued ?? 0) > 0} />
+          <InfoRow label="VIP в очереди" value={delivery?.vip_queued ?? 0} danger={(delivery?.vip_queued ?? 0) > 0} />
+          <InfoRow label="На повтор" value={delivery?.retryable ?? 0} danger={(delivery?.retryable ?? 0) > 0} />
+          <InfoRow label="Сбои" value={delivery?.failed ?? 0} danger={(delivery?.failed ?? 0) > 0} />
+          {delivery?.last_error && <InfoRow label="Последняя ошибка" value={delivery.last_error} danger />}
         </Panel>
 
         {/* (#memory-probe-2026-09-16) Лимит Render считается по контейнеру; при
@@ -293,17 +293,17 @@ export default function HealthPage() {
           <div className="pt-2 text-xs text-emerald-100/60">{(health?.universe?.symbols || []).join(", ") || "-"}</div>
         </Panel>
 
-        <Panel title="HTX funding arb">
-          <InfoRow label="Status" value={fundingArb?.enabled ? "enabled" : "disabled"} danger={!fundingArb?.enabled} />
-          <InfoRow label="Symbols" value={(fundingArb?.symbols || []).join(", ") || "-"} />
-          <InfoRow label="Open hedges" value={fundingArb?.open_positions ?? 0} danger={(fundingArb?.open_positions ?? 0) > 0} />
+        <Panel title="Funding-арбитраж HTX">
+          <InfoRow label="Статус" value={fundingArb?.enabled ? "enabled" : "disabled"} danger={!fundingArb?.enabled} />
+          <InfoRow label="Символы" value={(fundingArb?.symbols || []).join(", ") || "-"} />
+          <InfoRow label="Открытые хеджи" value={fundingArb?.open_positions ?? 0} danger={(fundingArb?.open_positions ?? 0) > 0} />
           <InfoRow label="Closed hedges" value={fundingArb?.closed_positions ?? 0} />
           {/* (#funding-periodic-accrual-2026-08-03) Тот же разрез, что и на
               странице Funding Arb. Пока measured_trades = 0, эта цифра посчитана
               по ставке ВХОДА и завышена на 0.25–0.60 на сделку — показывать её
               здесь без пометки значит повторять ту же ошибку в другом месте. */}
           <InfoRow
-            label="Realized P&L"
+            label="Реализованный итог"
             value={
               (fundingArb?.measured_trades ?? 0) > 0
                 ? `${fundingArb?.realized_pnl ?? 0} USDT`
@@ -320,12 +320,12 @@ export default function HealthPage() {
         </Panel>
 
         <Panel title="Market connectivity">
-          <InfoRow label="Status" value={market?.ok ? "ok" : "blocked"} danger={!market?.ok} />
-          <InfoRow label="Symbol" value={market?.symbol || "-"} />
+          <InfoRow label="Статус" value={market?.ok ? "ok" : "blocked"} danger={!market?.ok} />
+          <InfoRow label="Символ" value={market?.symbol || "-"} />
           <InfoRow label="Last" value={formatNumber(market?.last)} />
           <InfoRow label="Spread" value={market?.spread_pct == null ? "-" : `${market.spread_pct}%`} danger={(market?.spread_pct ?? 0) > 0.75} />
           <InfoRow label="Latency" value={market?.latency_ms == null ? "-" : `${market.latency_ms} ms`} danger={(market?.latency_ms ?? 0) > 5000} />
-          <InfoRow label="Source" value={market?.source || "-"} danger={market?.source === "mock"} />
+          <InfoRow label="Источник" value={market?.source || "-"} danger={market?.source === "mock"} />
           {(market?.blockers || []).map((blocker: string, idx: number) => (
             <InfoRow key={idx} label="Breaker" value={blocker} danger />
           ))}
@@ -333,7 +333,7 @@ export default function HealthPage() {
         </Panel>
 
         <Panel title="Exchange reconciliation">
-          <InfoRow label="Status" value={exchangeReconciliation?.status || "unknown"} danger={!exchangeReconciliation?.ok && exchangeReconciliation?.status !== "disabled"} />
+          <InfoRow label="Статус" value={exchangeReconciliation?.status || "unknown"} danger={!exchangeReconciliation?.ok && exchangeReconciliation?.status !== "disabled"} />
           <InfoRow label="Enabled" value={String(Boolean(exchangeReconciliation?.enabled))} danger={Boolean(exchangeReconciliation?.live_enabled) && !exchangeReconciliation?.enabled} />
           {/* (#exchange-reconciliation-2026-09-16) Сверка только live, только
               чтение и только объекты робота: ручные ордера и позиции владельца

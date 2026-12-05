@@ -562,3 +562,37 @@ def test_breadth_counts_other_symbols_on_the_same_side(db, monkeypatch):
     idx = mp._breadth_index(db, now - timedelta(days=1))
     assert mp.breadth_at(idx, "long", now.timestamp(), "X/USDT") == 2      # A, B — без себя
     assert mp.breadth_at(idx, "short", now.timestamp(), "X/USDT") == 1
+
+
+def test_geometry_vol_report_books_r_per_target_and_band(db):
+    """(#geometry-vol-2026-12-05) Широкий стоп, цена идёт по шорту на 2 стопа:
+    TP1 плана даёт t/s, 1R — +1, 2R — +2 (минус издержки); узкий стоп, цена
+    против — −1 на всех целях. Повторы в пределах часа схлопнуты."""
+    from datetime import datetime, timedelta, timezone
+    from models.intelligence_event import IntelligenceEvent
+
+    ts = datetime.now(timezone.utc) - timedelta(hours=30)
+    ts = datetime.fromtimestamp(int(ts.timestamp()) // 3600 * 3600, tz=timezone.utc)
+    db.add(IntelligenceEvent(symbol="W/USDT", status="rejected", decision="target_below_stop",
+                             action="short", created_at=ts,
+                             payload_json={"entry": 100.0, "stop": 104.0, "tp1": 98.5}))
+    db.add(IntelligenceEvent(symbol="W/USDT", status="rejected", decision="target_below_stop",
+                             action="short", created_at=ts + timedelta(minutes=10),
+                             payload_json={"entry": 100.0, "stop": 104.0, "tp1": 98.5}))
+    db.add(IntelligenceEvent(symbol="N/USDT", status="rejected", decision="target_below_stop",
+                             action="long", created_at=ts,
+                             payload_json={"entry": 100.0, "stop": 99.0, "tp1": 100.8}))
+    db.flush()
+    t0 = (int(ts.timestamp() * 1000) // mp.BAR_MS + 1) * mp.BAR_MS
+    n = 12 * 26
+    down = [[t0 + i * mp.BAR_MS, 100 - i * 0.03, 100 - i * 0.03 + 0.01, 100 - (i + 1) * 0.03, 100 - (i + 1) * 0.03, 1]
+            for i in range(n)]
+    flat_fall = [[t0, 100.0, 100.0, 98.5, 98.6, 1]] + [[t0 + i * mp.BAR_MS, 98.6, 98.7, 98.5, 98.6, 1]
+                                                         for i in range(1, n)]
+    out = mp.geometry_vol_report(db, days=3, horizon_h=24,
+                                 candles_fn=lambda s: down if s == "W/USDT" else flat_fall)
+    assert out["events_deduped"] == 2 and out["measured"] == 2
+    wide = out["groups"]["short.stop>=3%"]["all"]
+    assert wide["n"] == 1 and wide["avg_r_at_2r"] > 1.9 and 0.3 < wide["avg_r_plan_tp1"] < 0.4
+    narrow = out["groups"]["long.stop<1.5%"]["all"]
+    assert narrow["avg_r_plan_tp1"] < -1.0 and narrow["avg_r_at_2r"] < -1.0

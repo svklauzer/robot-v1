@@ -95,7 +95,7 @@ export default function ReportsPage() {
 
         <header className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
           <div>
-            <h1 className="text-3xl font-bold text-emerald-300">Reports</h1>
+            <h1 className="text-3xl font-bold text-emerald-300">Отчёты</h1>
             <p className="text-sm text-emerald-100/70">
               Отчёты по сигналам для FREE, VIP и владельца
             </p>
@@ -142,7 +142,7 @@ export default function ReportsPage() {
           <StatCard title="Закрыто" value={stats.closed} />
           <StatCard title="Победы" value={stats.wins} tone="positive" />
           <StatCard title="Убытки" value={stats.losses} tone="negative" />
-          <StatCard title="Winrate" value={`${stats.winrate}%`} />
+          <StatCard title="Винрейт" value={`${stats.winrate}%`} />
 
           <StatCard
             title="Итог %"
@@ -151,18 +151,18 @@ export default function ReportsPage() {
           />
 
           <StatCard
-            title="Net PnL"
+            title="Чистый итог"
             value={formatUsdt(stats.netPnl)}
             tone={Number(stats.netPnl ?? 0) >= 0 ? "positive" : "negative"}
           />
 
           <StatCard
-            title="Avg PnL"
+            title="Ср. итог"
             value={formatUsdt(stats.avgPnl)}
             tone={Number(stats.avgPnl ?? 0) >= 0 ? "positive" : "negative"}
           />
 
-          <StatCard title="Costs" value={formatUsdt(stats.costs)} />
+          <StatCard title="Издержки" value={formatUsdt(stats.costs)} />
         </section>
 
         <section className="grid grid-cols-1 gap-4 lg:grid-cols-2">
@@ -202,7 +202,7 @@ export default function ReportsPage() {
 
           <div className="flex flex-wrap gap-3">
             <SendButton
-              label="Send All"
+              label="Во все каналы"
               tone="indigo"
               loading={sending === "all"}
               onClick={() => sendReport("all")}
@@ -223,7 +223,7 @@ export default function ReportsPage() {
             />
 
             <SendButton
-              label="Owner"
+              label="Владельцу"
               tone="purple"
               loading={sending === "owner"}
               onClick={() => sendReport("owner")}
@@ -367,15 +367,15 @@ function SignalPreview({
       </div>
 
       <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
-        <MiniMetric label="Side" value={signal.side || "-"} />
-        <MiniMetric label="Entry" value={formatEntry(entry)} />
-        <MiniMetric label="Stop" value={signal.stop_price ?? "-"} />
+        <MiniMetric label="Сторона" value={signal.side || "-"} />
+        <MiniMetric label="Вход" value={formatEntry(entry)} />
+        <MiniMetric label="Стоп" value={signal.stop_price ?? "-"} />
         <MiniMetric label="TP" value={formatTp(tp)} />
 
-        <MiniMetric label="Qty" value={signal.qty ?? plan.qty ?? "-"} />
-        <MiniMetric label="Margin" value={formatUsdt(signal.required_margin ?? plan.required_margin)} />
+        <MiniMetric label="Объём" value={signal.qty ?? plan.qty ?? "-"} />
+        <MiniMetric label="Маржа" value={formatUsdt(signal.required_margin ?? plan.required_margin)} />
         <MiniMetric label="RR TP2" value={signal.net_rr_tp2 ?? plan.net_rr_tp2 ?? "-"} />
-        <MiniMetric label="Conf" value={signal.confidence != null ? `${signal.confidence}%` : "-"} />
+        <MiniMetric label="Уверенность" value={signal.confidence != null ? `${signal.confidence}%` : "-"} />
       </div>
 
       <div className="mt-4 grid grid-cols-1 gap-3 md:grid-cols-3">
@@ -385,11 +385,11 @@ function SignalPreview({
       </div>
 
       <div className="mt-4 grid grid-cols-1 gap-3 md:grid-cols-3">
-        <InfoBox label="Exit" value={signal.closed_exit_price ?? "-"} />
-        <InfoBox label="Costs" value={formatUsdt(costs)} />
+        <InfoBox label="Выход" value={signal.closed_exit_price ?? "-"} />
+        <InfoBox label="Издержки" value={formatUsdt(costs)} />
         {/* Тот же общий модуль, что читают журнал сигналов и лента решений:
             здесь причина выводилась машинным кодом. */}
-        <InfoBox label="Close reason" value={closeReasonLabel(signal.closed_reason)} />
+        <InfoBox label="Причина закрытия" value={closeReasonLabel(signal.closed_reason)} />
       </div>
 
       <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-emerald-950 pt-3 text-xs text-emerald-100/50">
@@ -545,4 +545,4 @@ function formatDate(value: string | null | undefined) {
     hour: "2-digit",
     minute: "2-digit",
   });
-}
+}
