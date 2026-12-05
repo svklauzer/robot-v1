@@ -958,6 +958,8 @@ def blocked_outcomes(db, *, hours: float = 48.0, box_pct: float = 1.2,
         candles_by_sym[sym] = out
     groups: dict[tuple, list] = {}
     geo: dict[str, list] = {}
+    tz_failed: dict[tuple, list] = {}
+    adx_bands: dict[tuple, list] = {}
     for e, ts in events:
         cs = candles_by_sym.get(e.symbol) or []
         start = (int(ts.timestamp() * 1000) // BAR_MS + 1) * BAR_MS
@@ -970,6 +972,14 @@ def blocked_outcomes(db, *, hours: float = 48.0, box_pct: float = 1.2,
         bucket = ts.strftime("%m-%d %H:00")[:-5] + f"{(ts.hour // 6) * 6:02d}h"
         groups.setdefault((e.decision or "?", e.action, bucket), []).append(res)
         p = e.payload_json if isinstance(e.payload_json, dict) else {}
+        # (#blocked-why-2026-12-05) какое условие резало и при каком ADX
+        if e.decision == "tz_entry_conditions":
+            for f in (p.get("failed") or []):
+                tz_failed.setdefault((e.action, str(f).split(":")[0]), []).append(res[0])
+        adx = p.get("adx")
+        if isinstance(adx, (int, float)):
+            band = "adx<25" if adx < 25 else "adx25-40" if adx < 40 else "adx>=40"
+            adx_bands.setdefault((e.action, band), []).append(res[0])
         if e.decision == "target_below_stop" and p.get("entry") and p.get("stop") and p.get("tp1"):
             entry, stop, tp1 = float(p["entry"]), float(p["stop"]), float(p["tp1"])
             s_pct = abs(entry - stop) / entry * 100
@@ -993,6 +1003,12 @@ def blocked_outcomes(db, *, hours: float = 48.0, box_pct: float = 1.2,
             "n": n, "box_up_first": round(sum(1 for r in rs if r[0] == "up") / n, 3),
             "box_down_first": round(sum(1 for r in rs if r[0] == "down") / n, 3),
             "median_mfe_pct": med([r[1] for r in rs]), "median_mae_pct": med([r[2] for r in rs])}
+    def share(v):
+        return {"n": len(v), "box_up_first": round(v.count("up") / len(v), 3),
+                "box_down_first": round(v.count("down") / len(v), 3)}
+
+    out["tz_failed_condition"] = {f"{sd}.{c}": share(v) for (sd, c), v in sorted(tz_failed.items())}
+    out["by_adx_1h"] = {f"{sd}.{b}": share(v) for (sd, b), v in sorted(adx_bands.items())}
     out["target_below_stop_tp1_before_stop"] = {
         b: {"n": len(v), "tp1_first": round(v.count("up") / len(v), 3),
             "stop_first": round(v.count("down") / len(v), 3)} for b, v in sorted(geo.items()) if v}

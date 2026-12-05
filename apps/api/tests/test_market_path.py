@@ -500,3 +500,20 @@ def test_blocked_outcomes_counts_what_the_blocked_short_would_have_done(db):
     assert cell["n"] == 1 and cell["box_up_first"] == 1.0          # шорт прошёл −1.2% раньше +1.2%
     geo = next(iter(out["target_below_stop_tp1_before_stop"].values()))
     assert geo["tp1_first"] == 1.0
+
+
+def test_blocked_outcomes_breaks_down_tz_conditions_and_adx(db):
+    from datetime import datetime, timedelta, timezone
+    from models.intelligence_event import IntelligenceEvent
+
+    ts = datetime.now(timezone.utc) - timedelta(hours=3)
+    db.add(IntelligenceEvent(symbol="X/USDT", status="blocked", decision="tz_entry_conditions",
+                             action="short", created_at=ts,
+                             payload_json={"failed": ["price_above_kama", "stoch_not_in_pullback:12.7"],
+                                           "adx": 48.0}))
+    db.flush()
+    t0 = (int(ts.timestamp() * 1000) // mp.BAR_MS + 1) * mp.BAR_MS
+    out = mp.blocked_outcomes(db, hours=6, market=_Mkt([[t0, 100.0, 100.2, 98.0, 98.1, 1]]))
+    assert out["tz_failed_condition"]["short.price_above_kama"]["box_up_first"] == 1.0
+    assert out["tz_failed_condition"]["short.stoch_not_in_pullback"]["n"] == 1
+    assert out["by_adx_1h"]["short.adx>=40"]["n"] == 1
