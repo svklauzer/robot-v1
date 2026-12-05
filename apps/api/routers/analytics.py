@@ -128,6 +128,13 @@ def _analytics_summary_data():
 
 @router.get("/summary", dependencies=[Depends(require_owner_action)])
 def analytics_summary():
+    # (#ui-speed-2026-12-05) 11.7 с на каждый запрос главной/журнала; данные —
+    # вся история закрытых, за 30 с меняются на одну-две сделки
+    return _analytics_summary_cached()
+
+
+@ttl_cache(30.0)
+def _analytics_summary_cached():
     return _analytics_summary_data()
 
 

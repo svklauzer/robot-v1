@@ -20,6 +20,7 @@ import {
 export default function FundingArbPage() {
   const [summary, setSummary] = useState<any>(null);
   const [opportunities, setOpportunities] = useState<any[]>([]);
+  const [showAllOpp, setShowAllOpp] = useState(false);
   const [positions, setPositions] = useState<any[]>([]);
   const [loading, setLoading] = useState(false);
   const [action, setAction] = useState<string | null>(null);
@@ -416,7 +417,7 @@ export default function FundingArbPage() {
                 </tr>
               </thead>
               <tbody>
-                {opportunities.map((item) => {
+                {(showAllOpp ? opportunities : opportunities.slice(0, 12)).map((item) => {
                   const isCandidate = item.status === "candidate";
                   const netYield = Number(item.net_yield_per_period_pct ?? item.estimated_edge_pct ?? 0);
                   const annNet = Number(item.annualized_net_yield_pct ?? 0);
@@ -477,6 +478,11 @@ export default function FundingArbPage() {
                 })}
               </tbody>
             </table>
+            {opportunities.length > 12 && (
+              <button onClick={() => setShowAllOpp(!showAllOpp)} className="mt-2 text-xs text-emerald-300 underline decoration-dotted hover:text-emerald-200">
+                {showAllOpp ? "Свернуть" : `Показать все ${opportunities.length}`}
+              </button>
+            )}
           </div>
         ) : (
           <Empty text="Нет данных — нажмите «Scan» для поиска возможностей" />

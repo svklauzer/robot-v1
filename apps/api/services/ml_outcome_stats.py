@@ -567,7 +567,14 @@ class MLOutcomeStatsService:
         if len(closed_with_score) < 5:
             return {
                 "status": "insufficient_sample",
-                "message": f"Нужно минимум 5 сделок с ml_score, сейчас {len(closed_with_score)}",
+                "message": (
+                    f"Когорта текущей версии фич (v{FEATURE_VERSION}): {len(closed_with_score)} "
+                    f"закрытых со score — отчёт строится от 5, вердикт от {min_cohort}. "
+                    f"Скоры прежних версий ({cohort['legacy_n']}) в оценку не входят: "
+                    f"это другая модель."
+                    if cohort["basis"] == "current_version" else
+                    f"Нужно минимум 5 сделок с ml_score, сейчас {len(closed_with_score)}"
+                ),
                 "scored_closed": len(closed_with_score),
                 "cohort": cohort,
             }

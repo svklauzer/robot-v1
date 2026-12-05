@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import time
+import threading
 from uuid import uuid4
 from core.decision_codes import (
     DECISION_WAIT_BETTER_ENTRY_RR,
@@ -3116,6 +3117,23 @@ def intelligence_scan_readonly():
         if cached is not None:
             return from_cache(True)
         return {"status": "busy", "mode": "readonly_live", "symbols": [], "results": []}
+
+    # (#ui-speed-2026-12-05) Устаревший кеш отдаётся сразу, пересчёт — в фоне:
+    # синхронный скан 15 символов шёл до 45 с, и страница «Решения» всё это
+    # время висела. Ждёт только самый первый запрос после рестарта.
+    if cached is not None:
+        def _refresh():
+            try:
+                fresh = _intelligence_scan_compute()
+                if fresh.get("status") == "ok":
+                    _SCAN_CACHE["payload"], _SCAN_CACHE["at"] = fresh, time.time()
+            except Exception as exc:  # noqa: BLE001
+                log_event(logger, logging.ERROR, "intel_scan_refresh_error", error=str(exc)[:200])
+            finally:
+                _SCAN_CACHE_LOCK.release()
+
+        threading.Thread(target=_refresh, daemon=True).start()
+        return from_cache(True)
 
     try:
         payload = _intelligence_scan_compute()

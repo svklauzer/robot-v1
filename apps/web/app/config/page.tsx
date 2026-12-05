@@ -81,7 +81,7 @@ export default function ConfigPage() {
             <FileCode2 className="w-6 h-6 text-emerald-400" />
             Конфигурация
           </h1>
-          <p className="text-sm text-neutral-400 mt-1">
+          <p className="text-sm text-emerald-100/60 mt-1">
             Что действует сейчас и откуда взято. Только чтение — пороги правятся коммитом.
           </p>
         </div>
@@ -109,17 +109,17 @@ export default function ConfigPage() {
               label="Из дефолта кода"
               value={data.from_default}
               hint="значение берётся из config.py"
-              accent="text-neutral-200"
+              accent="text-emerald-200"
             />
           </div>
 
           {data.pinned_env_keys?.length > 0 && (
             <div className="mb-6 space-y-3">
-              <div className="rounded-xl border border-neutral-800 bg-neutral-900/40 p-4">
-                <div className="text-sm font-medium text-neutral-200">
+              <div className="rounded-xl border border-emerald-900 bg-emerald-950/30 p-4">
+                <div className="text-sm font-medium text-emerald-200">
                   Совпадает с дефолтом кода: {data.pinned_env_keys.length}
                 </div>
-                <p className="text-xs text-neutral-400 mt-1">
+                <p className="text-xs text-emerald-100/60 mt-1">
                   Это <b>не</b> автоматически мусор. Запись в blueprint при совпадающем
                   значении — <b>закрепление</b>: поменяется дефолт в config.py, а прод
                   останется прежним. Удалять можно только то, что закреплять незачем.
@@ -131,12 +131,12 @@ export default function ConfigPage() {
                   <div className="text-sm font-medium text-emerald-300">
                     Закреплено намеренно — не удалять ({data.protected_env_keys.length})
                   </div>
-                  <p className="text-xs text-neutral-400 mt-1">
+                  <p className="text-xs text-emerald-100/60 mt-1">
                     Выключатели реальных денег, аварийные стопы, лимиты убытка и гейты
                     течи капитала. Часть из них закреплена тестом блупринта — удаление
                     уронит сборку.
                   </p>
-                  <div className="text-xs text-neutral-500 mt-2 font-mono break-all">
+                  <div className="text-xs text-emerald-100/50 mt-2 font-mono break-all">
                     {data.protected_env_keys.join(", ")}
                   </div>
                 </div>
@@ -148,13 +148,13 @@ export default function ConfigPage() {
                     <AlertTriangle className="w-4 h-4" />
                     Можно вычистить из render.yaml ({data.removable_env_keys.length})
                   </div>
-                  <p className="text-xs text-neutral-400 mt-1">
+                  <p className="text-xs text-emerald-100/60 mt-1">
                     Совпадает с дефолтом и закреплять незачем — ни выключатель, ни лимит.
                     Удаление ничего не меняет в поведении, только уменьшает шум. Сначала
                     посмотрите, ГДЕ ключ задан: в блупринте его может не быть вовсе —
                     тогда чистить нечего, значение пришло из дашборда.
                   </p>
-                  <div className="text-xs text-neutral-500 mt-2 font-mono break-all">
+                  <div className="text-xs text-emerald-100/50 mt-2 font-mono break-all">
                     {data.removable_env_keys.join(", ")}
                   </div>
                 </div>
@@ -164,15 +164,15 @@ export default function ConfigPage() {
 
           <div className="flex flex-wrap items-center gap-3 mb-4">
             <div className="relative flex-1 min-w-[220px]">
-              <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-neutral-500" />
+              <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-emerald-100/50" />
               <input
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
                 placeholder="Поиск по имени, например TZ_ или GRID"
-                className="w-full pl-9 pr-3 py-2 rounded-lg bg-neutral-900 border border-neutral-800 text-sm"
+                className="w-full pl-9 pr-3 py-2 rounded-lg bg-black/30 border border-emerald-900 text-sm"
               />
             </div>
-            <label className="flex items-center gap-2 text-sm text-neutral-300 cursor-pointer">
+            <label className="flex items-center gap-2 text-sm text-emerald-100/80 cursor-pointer">
               <input
                 type="checkbox"
                 checked={onlyEnv}
@@ -181,7 +181,7 @@ export default function ConfigPage() {
               />
               только перекрытые env
             </label>
-            <span className="text-xs text-neutral-500">показано: {shown}</span>
+            <span className="text-xs text-emerald-100/50">показано: {shown}</span>
           </div>
 
           {/* (#ui-sync-2026-12-05) Группы свёрнуты: 245+ строк давали страницу
@@ -191,16 +191,16 @@ export default function ConfigPage() {
               <details
                 key={g.name + (query.trim() ? ":q" : "")}
                 open={!!query.trim()}
-                className="group rounded-xl border border-neutral-800 overflow-hidden"
+                className="group rounded-xl border border-emerald-900 overflow-hidden"
               >
-                <summary className="flex cursor-pointer list-none items-center justify-between px-4 py-2 bg-neutral-900/70 text-sm font-medium text-neutral-200 hover:bg-neutral-900">
+                <summary className="flex cursor-pointer list-none items-center justify-between px-4 py-2 bg-emerald-950/40 text-sm font-medium text-emerald-200 hover:bg-emerald-950/50">
                   <span>
                     {g.name}
-                    <span className="text-neutral-500 font-normal"> · {g.items.length}</span>
+                    <span className="text-emerald-100/50 font-normal"> · {g.items.length}</span>
                   </span>
-                  <span className="text-xs text-neutral-500 group-open:rotate-90 transition-transform">▸</span>
+                  <span className="text-xs text-emerald-100/50 group-open:rotate-90 transition-transform">▸</span>
                 </summary>
-                <div className="divide-y divide-neutral-900">
+                <div className="divide-y divide-emerald-950">
                   {g.items.map((r) => (
                     <ConfigRow key={r.name} row={r} />
                   ))}
@@ -218,7 +218,7 @@ function Card({
   label,
   value,
   hint,
-  accent = "text-neutral-100",
+  accent = "text-emerald-100",
 }: {
   label: string;
   value: any;
@@ -226,10 +226,10 @@ function Card({
   accent?: string;
 }) {
   return (
-    <div className="rounded-xl border border-neutral-800 p-4">
-      <div className="text-xs text-neutral-500">{label}</div>
+    <div className="rounded-xl border border-emerald-900 p-4">
+      <div className="text-xs text-emerald-100/50">{label}</div>
       <div className={`text-2xl font-semibold mt-1 ${accent}`}>{value}</div>
-      {hint && <div className="text-xs text-neutral-500 mt-1">{hint}</div>}
+      {hint && <div className="text-xs text-emerald-100/50 mt-1">{hint}</div>}
     </div>
   );
 }
@@ -240,8 +240,8 @@ function ConfigRow({ row }: { row: Row }) {
     JSON.stringify(row.value) !== JSON.stringify(row.default);
 
   return (
-    <div className="px-4 py-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm hover:bg-neutral-900/40">
-      <span className="font-mono text-neutral-300 flex items-center gap-1.5">
+    <div className="px-4 py-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm hover:bg-emerald-950/30">
+      <span className="font-mono text-emerald-100/80 flex items-center gap-1.5">
         {row.secret && <Lock className="w-3 h-3 text-amber-400" />}
         {row.name}
       </span>
@@ -249,13 +249,13 @@ function ConfigRow({ row }: { row: Row }) {
       <span className="ml-auto flex items-center gap-3">
         {/* Дефолт показываем только когда env его реально перебил — иначе шум */}
         {overridden && (
-          <span className="text-xs text-neutral-600 line-through font-mono">
+          <span className="text-xs text-emerald-100/40 line-through font-mono">
             {String(row.default)}
           </span>
         )}
         <span
           className={`font-mono ${
-            row.secret ? "text-amber-400" : overridden ? "text-sky-300" : "text-neutral-100"
+            row.secret ? "text-amber-400" : overridden ? "text-sky-300" : "text-emerald-100"
           }`}
         >
           {String(row.value)}
@@ -264,7 +264,7 @@ function ConfigRow({ row }: { row: Row }) {
           className={`text-[10px] px-1.5 py-0.5 rounded flex items-center gap-1 ${
             row.source === "env"
               ? "bg-sky-950 text-sky-300 border border-sky-900"
-              : "bg-neutral-900 text-neutral-500 border border-neutral-800"
+              : "bg-black/30 text-emerald-100/50 border border-emerald-900"
           }`}
           title={
             row.source === "env"

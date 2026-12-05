@@ -121,11 +121,15 @@ def test_a_fresh_scan_is_served_from_cache(scan):
 
 
 def test_an_expired_cache_rescans(scan):
+    # (#ui-speed-2026-12-05) устаревший кеш отдаётся сразу, пересчёт — в фоне
     main, calls = scan
     main.intelligence_scan_readonly()
     main._SCAN_CACHE["at"] = time.time() - 61
-    main.intelligence_scan_readonly()
-    assert calls["n"] == 2
+    stale = main.intelligence_scan_readonly()
+    assert stale["cache"]["hit"] is True and stale["cache"]["refreshing"] is True
+    assert main._SCAN_CACHE_LOCK.acquire(timeout=5)       # фоновый пересчёт закончился
+    main._SCAN_CACHE_LOCK.release()
+    assert calls["n"] == 2 and main._SCAN_CACHE["payload"]["n"] == 2
 
 
 def test_an_overlapping_call_does_not_start_a_second_scan(scan):
