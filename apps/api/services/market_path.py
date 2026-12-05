@@ -1321,3 +1321,138 @@ def geometry_vol_report(db, *, days: float = 45.0, horizon_h: float = 24.0,
             }
     out["split_at"] = cut.isoformat()
     return out
+
+
+# ── диагностика движка: где теряется R (#engine-diagnosis-2026-12-05) ────────
+
+def _tp_only(bars: list, r: float, cost_r: float) -> float:
+    """Весь объём на цели r, исходный стоп; горизонт — по закрытию."""
+    return simulate(bars, r1=r, r2=r, lock_r=r, cost_r=cost_r)
+
+
+def _time_exit(bars: list, n: int, cost_r: float) -> float:
+    """Стоп −1R, иначе выход по закрытию n-й свечи (5m)."""
+    for i, (up, down, close) in enumerate(bars):
+        if down <= -1.0:
+            return -1.0 - cost_r
+        if i == n - 1:
+            return close - cost_r
+    return (bars[-1][2] if bars else 0.0) - cost_r
+
+
+def engine_diagnosis_report(db, *, engine: str = "scalp") -> dict:
+    """Где движок теряет: вход, геометрия или издержки — по половинам.
+
+    journal — факт в R (closed_net_pnl / убыток стопа), издержки круга в R
+    (cost% / стоп%) и «брутто» = факт + издержки. direction — +1R раньше −1R и
+    TP1 раньше стопа против безубыточной доли p* = (1 + c) / (r1 + 1) для
+    выхода целиком на TP1. exits — сетка (цель в R × стоп k × исходный) и выход
+    по времени; клетка выбирается по ПЕРВОЙ половине, отчёт — её вторая
+    половина (walk-forward), плюс число клеток в плюсе в обеих половинах.
+    Ничего не меняет.
+    """
+    from models.signal import Signal
+
+    window = float(getattr(settings, "ML_TRAIN_WINDOW_DAYS", 65.0))
+    cutoff = datetime.now(timezone.utc) - timedelta(days=window)
+    rows = []
+    for s in (db.query(Signal).filter(Signal.status == "closed", Signal.closed_at >= cutoff)
+              .order_by(Signal.closed_at.asc()).all()):
+        plan = s.plan_json if isinstance(s.plan_json, dict) else {}
+        mp = plan.get("market_path") if isinstance(plan.get("market_path"), dict) else None
+        if not mp or not mp.get("complete") or _engine(str(plan.get("regime") or "")) != engine:
+            continue
+        geo = _trade_geometry(s)
+        if not geo:
+            continue
+        rows.append({"geo": geo, "bars": mp.get("bars") or [], "actual": _actual_r(s, plan),
+                     "side": "long" if str(s.side).lower() in ("long", "buy") else "short",
+                     "regime": str(plan.get("regime") or ""), "reason": str(s.closed_reason or "unknown")})
+    out: dict = {"engine": engine, "trades": len(rows)}
+    if not rows:
+        return out
+    h = len(rows) // 2
+    halves = (rows[:h], rows[h:])
+    m = lambda v: round(sum(v) / len(v), 4) if v else None  # noqa: E731
+
+    def med(v):
+        v = sorted(v)
+        return round(v[len(v) // 2], 4) if v else None
+
+    # A. журнал
+    def journal(rs):
+        act = [(r["actual"], r["geo"][3] / r["geo"][0]) for r in rs if r["actual"] is not None]
+        return {"n": len(act), "actual_r": m([a for a, _ in act]), "cost_r": m([c for _, c in act]),
+                "gross_r": m([a + c for a, c in act])}
+
+    out["geometry"] = {"median_stop_pct": med([r["geo"][0] for r in rows]),
+                       "median_tp1_pct": med([r["geo"][1] for r in rows]),
+                       "median_tp2_pct": med([r["geo"][2] for r in rows]),
+                       "cost_pct": med([r["geo"][3] for r in rows]),
+                       "median_tp1_r": med([r["geo"][1] / r["geo"][0] for r in rows]),
+                       "median_cost_r": med([r["geo"][3] / r["geo"][0] for r in rows])}
+    out["journal"] = {"all": journal(rows), "halves": [journal(x) for x in halves]}
+    reasons: dict[str, list] = {}
+    for r in rows:
+        if r["actual"] is not None:
+            reasons.setdefault(r["reason"], []).append(r["actual"])
+    out["journal"]["by_close_reason"] = {k: {"n": len(v), "actual_r": m(v)}
+                                        for k, v in sorted(reasons.items(), key=lambda kv: -len(kv[1]))}
+
+    # B. направление
+    def direction(rs):
+        if not rs:
+            return {"n": 0}
+        box = [first_touch(r["bars"], 1.0) for r in rs]
+        tp1 = [first_touch(r["bars"], r["geo"][1] / r["geo"][0]) for r in rs]
+        pstar = [(1 + r["geo"][3] / r["geo"][0]) / (r["geo"][1] / r["geo"][0] + 1) for r in rs]
+        return {"n": len(rs), "box_1r_up_first": round(box.count("up") / len(rs), 4),
+                "tp1_before_stop": round(tp1.count("up") / len(rs), 4),
+                "breakeven_share_tp1_only": m(pstar)}
+
+    out["direction"] = {"all": direction(rows), "halves": [direction(x) for x in halves],
+                        "by_side": {sd: direction([r for r in rows if r["side"] == sd])
+                                    for sd in ("long", "short")},
+                        "by_regime": {rg: direction([r for r in rows if r["regime"] == rg])
+                                      for rg in sorted({r["regime"] for r in rows})}}
+
+    # C. текущая лестница: брутто и нетто
+    frac = min(max(float(getattr(settings, "POST_TP1_LOCK_FRAC", 0.0) or 0.0), 0.0), 1.0)
+
+    def ladder(rs, with_cost):
+        v = []
+        for r in rs:
+            st, d1, d2, cost = r["geo"]
+            r1, r2 = d1 / st, d2 / st
+            v.append(simulate(r["bars"], r1=r1, r2=r2, lock_r=frac * r1,
+                              cost_r=(cost / st) if with_cost else 0.0))
+        return m(v)
+
+    out["current_ladder_model"] = {"net_r": [ladder(x, True) for x in halves],
+                                   "gross_r": [ladder(x, False) for x in halves]}
+
+    # D. сетка выходов, walk-forward по половинам
+    cells = {}
+    for k in (1.0, 0.75, 0.5):
+        for tgt in (0.5, 0.75, 1.0, 1.5, 2.0):
+            cells[f"stop{k:g}_t{tgt:g}R"] = (
+                lambda r, k=k, tgt=tgt: _tp_only(rescale(r["bars"], k), tgt, r["geo"][3] / (r["geo"][0] * k)))
+        for n in (3, 6, 12, 24):
+            cells[f"stop{k:g}_time{n * 5}m"] = (
+                lambda r, k=k, n=n: _time_exit(rescale(r["bars"], k), n, r["geo"][3] / (r["geo"][0] * k)))
+    grid = {}
+    for name, fn in cells.items():
+        a, b = [fn(r) for r in halves[0]], [fn(r) for r in halves[1]]
+        grid[name] = [m(a), m(b)]
+    first_best = max(grid, key=lambda k: grid[k][0] if grid[k][0] is not None else -9)
+    both_pos = sorted(k for k, (a, b) in grid.items() if (a or 0) > 0 and (b or 0) > 0)
+    names = list(grid)
+    ra = {k: i for i, k in enumerate(sorted(names, key=lambda k: grid[k][0] or -9))}
+    rb = {k: i for i, k in enumerate(sorted(names, key=lambda k: grid[k][1] or -9))}
+    n = len(names)
+    rank_corr = 1 - 6 * sum((ra[k] - rb[k]) ** 2 for k in names) / (n * (n * n - 1)) if n > 2 else None
+    out["exits"] = {"grid_halves": grid, "chosen_on_first_half": first_best,
+                    "its_second_half": grid[first_best][1],
+                    "cells_positive_both_halves": both_pos,
+                    "rank_corr_halves": round(rank_corr, 3) if rank_corr is not None else None}
+    return out

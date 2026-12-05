@@ -596,3 +596,38 @@ def test_geometry_vol_report_books_r_per_target_and_band(db):
     assert wide["n"] == 1 and wide["avg_r_at_2r"] > 1.9 and 0.3 < wide["avg_r_plan_tp1"] < 0.4
     narrow = out["groups"]["long.stop<1.5%"]["all"]
     assert narrow["avg_r_plan_tp1"] < -1.0 and narrow["avg_r_at_2r"] < -1.0
+
+
+def test_engine_diagnosis_splits_costs_direction_and_exits(db, monkeypatch):
+    """(#engine-diagnosis-2026-12-05) Скальп: стоп 0.4%, TP1 0.3%, издержки
+    0.12% = 0.3R. Половина сделок — стоп сразу, половина — +1R. Журнал −1R
+    на стопах; брутто = факт + издержки; walk-forward выбирает клетку на
+    первой половине и отдаёт её вторую половину."""
+    monkeypatch.setattr(settings, "ML_TRAIN_WINDOW_DAYS", 65.0, raising=False)
+    monkeypatch.setattr(settings, "POST_TP1_LOCK_FRAC", 0.0, raising=False)
+    monkeypatch.setattr(settings, "FUTURES_TAKER_FEE", 0.0006, raising=False)
+    monkeypatch.setattr(settings, "SLIPPAGE_BUFFER_PCT", 0.0, raising=False)
+    for i in range(8):
+        s = _closed(db, regime="scalp", days_ago=2 - i * 0.1)
+        s.stop_price = 99.6
+        s.tp_json = {"tp1": 100.3, "tp2": 100.6}
+        win = i % 2 == 1
+        s.net_pnl_stop, s.closed_net_pnl = -10.0, (5.0 if win else -13.0)
+        bars = [[1.2, -0.1, 1.1], [1.6, 0.9, 1.5]] if win else [[0.1, -1.0, -1.0]]
+        s.plan_json = {**s.plan_json, "market_path": {
+            "v": mp.PATH_VERSION, "complete": True, "entry": 100.0, "initial_stop": 99.6, "bars": bars}}
+    _closed(db, regime="trend_up_candidate")     # чужой движок не попадает
+    db.flush()
+    rep = mp.engine_diagnosis_report(db, engine="scalp")
+    assert rep["trades"] == 8
+    g = rep["geometry"]
+    assert g["median_cost_r"] == pytest.approx(0.3, abs=0.01) and g["median_tp1_r"] == pytest.approx(0.75, abs=0.01)
+    j = rep["journal"]["all"]
+    assert j["actual_r"] == pytest.approx((0.5 - 1.3) / 2, abs=1e-6)
+    assert j["gross_r"] == pytest.approx(j["actual_r"] + 0.3, abs=1e-3)
+    d = rep["direction"]["all"]
+    assert d["box_1r_up_first"] == 0.5 and d["tp1_before_stop"] == 0.5
+    assert d["breakeven_share_tp1_only"] == pytest.approx(1.3 / 1.75, abs=1e-3)
+    ex = rep["exits"]
+    assert ex["chosen_on_first_half"] in ex["grid_halves"]
+    assert ex["its_second_half"] == ex["grid_halves"][ex["chosen_on_first_half"]][1]

@@ -430,6 +430,20 @@ def analytics_vol_fade_test(days: float = 1300.0, refresh: bool = False):
                                        mode="fade")
 
 
+@router.get("/engine-diagnosis", dependencies=[Depends(require_owner_action)])
+def analytics_engine_diagnosis(engine: str = "scalp"):
+    """(#engine-diagnosis-2026-12-05) Где движок теряет R: журнал (факт,
+    издержки, брутто), направление, текущая лестница брутто/нетто, сетка
+    выходов walk-forward по половинам. Ничего не меняет."""
+    from services.market_path import engine_diagnosis_report
+
+    db = SessionLocal()
+    try:
+        return engine_diagnosis_report(db, engine=engine)
+    finally:
+        db.close()
+
+
 @router.get("/signal-entry", dependencies=[Depends(require_owner_action)])
 def analytics_signal_entry():
     """(#signal-path-2026-12-05) Исполненные и неисполненные сигналы — ход цены
