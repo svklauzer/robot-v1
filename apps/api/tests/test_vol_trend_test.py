@@ -93,3 +93,37 @@ def test_background_worker_shortens_window_for_young_coins_and_frees_memory(monk
     assert "OLD/USDT" in forgot and "YOUNG/USDT" in forgot
     out = vt.start_or_get(days=400.0)
     assert out["status"] == "done" and "primary" in out
+
+
+def test_fade_trades_go_against_the_trigger_and_book_time_exits():
+    cs = _walk(3000, seed=21, surge_at=2000, surge_len=60, surge_drift=-0.004)
+    tr = vt.symbol_trades_fade("A", cs, n_ema=200, k=2.0, cost=0.0)
+    surge = [t for t in tr if t["kind"] == "surge"]
+    assert surge and all(t["side"] == "long" for t in surge if t["ts"] >= 2000 * H)
+    assert all(set(vt.FADE_EXITS) <= set(t) for t in tr)
+    # время: цена стоит — выход по времени ≈ 0 минус издержки
+    flat = [[i * H, 100, 100.1, 99.9, 100, 1] for i in range(100)]
+    r = vt.simulate_fade(flat, 1, side="long", risk_pct=1.0, cost_pct=0.1)
+    assert r["time24"] == -0.1 and r["time72"] == -0.1
+
+
+def test_fade_worker_reports_fade_mode(monkeypatch):
+    from services import candle_store
+
+    full = _walk(24 * 400, seed=12, surge_at=5000, surge_len=100, surge_drift=-0.004)
+    monkeypatch.setattr(candle_store, "get", lambda sym, *, tf, days, max_pages: full[-int(days * 24):])
+    monkeypatch.setattr(candle_store, "forget", lambda s, tf: None)
+    monkeypatch.setattr("services.tp_reachability.round_trip_cost_pct", lambda s: 0.1)
+    vt._STATE.clear(); vt._STATE.update({"status": "running", "days": 400.0, "mode": "fade"})
+    vt._worker(400.0, ["A/USDT"], "fade")
+    res = vt._STATE["result"]
+    assert res["mode"] == "fade" and set(res["primary"]["groups"]) <= {"long.atr2", "short.atr2"}
+    g = next(iter(res["primary"]["groups"].values()))
+    assert set(g["surge"]) == set(vt.FADE_EXITS)
+    started = []
+    monkeypatch.setattr(vt.threading, "Thread",
+                        lambda target, args, daemon: type("T", (), {"start": lambda self: started.append(args)})())
+    assert vt.start_or_get(days=400.0, mode="fade")["status"] == "done"
+    assert vt.start_or_get(days=400.0, mode="trend")["status"] == "computing"  # другой режим — новый прогон
+    assert started and started[0][2] == "trend"
+    vt._STATE.clear(); vt._STATE["status"] = "idle"

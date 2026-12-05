@@ -418,6 +418,18 @@ def analytics_vol_trend_test(days: float = 1300.0, refresh: bool = False):
     return vol_trend_test.start_or_get(days=min(max(days, 120.0), 2000.0), refresh=refresh)
 
 
+@router.get("/vol-fade-test", dependencies=[Depends(require_owner_action)])
+def analytics_vol_fade_test(days: float = 1300.0, refresh: bool = False):
+    """(#vol-fade-test-2026-12-05) Обратная сделка на том же триггере всплеска:
+    против движения, стоп 2 ATR, цели 1/2/3R и выход по времени 24/72 ч;
+    контроль при обычной волатильности. В фоне, повторяй до status=done.
+    Ничего не включает."""
+    from services import vol_trend_test
+
+    return vol_trend_test.start_or_get(days=min(max(days, 120.0), 2000.0), refresh=refresh,
+                                       mode="fade")
+
+
 @router.get("/signal-entry", dependencies=[Depends(require_owner_action)])
 def analytics_signal_entry():
     """(#signal-path-2026-12-05) Исполненные и неисполненные сигналы — ход цены

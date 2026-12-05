@@ -161,6 +161,79 @@ def simulate(candles: list, kamas: list, i0: int, *, side: str, risk_pct: float,
     return {k: v - cost_r for k, v in out.items()}
 
 
+FADE_EXITS = ("t1r", "t2r", "t3r", "time24", "time72")
+
+
+def simulate_fade(candles: list, i0: int, *, side: str, risk_pct: float,
+                  cost_pct: float) -> dict[str, float] | None:
+    """Обратная сделка: цели 1R/2R/3R и выход по времени (24 ч / 72 ч) при живом
+    стопе. Стоп раньше цели внутри свечи."""
+    end = min(i0 + 72, len(candles))
+    if i0 + 72 > len(candles):
+        return None
+    entry = float(candles[i0][1])
+    is_long = side == "long"
+
+    def move_r(px: float) -> float:
+        m = (px - entry) / entry * 100 if is_long else (entry - px) / entry * 100
+        return max(m / risk_pct, -1.0)
+
+    out: dict[str, float] = {}
+    targets = {"t1r": 1.0, "t2r": 2.0, "t3r": 3.0}
+    for j in range(i0, end):
+        c = candles[j]
+        hi, lo, cl = float(c[2]), float(c[3]), float(c[4])
+        fav = (hi - entry) / entry * 100 if is_long else (entry - lo) / entry * 100
+        adv = (entry - lo) / entry * 100 if is_long else (hi - entry) / entry * 100
+        stopped = adv >= risk_pct
+        for key, tgt in targets.items():
+            if key not in out:
+                if stopped:
+                    out[key] = -1.0
+                elif fav >= tgt * risk_pct:
+                    out[key] = tgt
+        for key, bars in (("time24", 24), ("time72", 72)):
+            if key not in out:
+                if stopped:
+                    out[key] = -1.0
+                elif j == i0 + bars - 1:
+                    out[key] = move_r(cl)
+        if len(out) == 5:
+            break
+    last = float(candles[end - 1][4])
+    for key in FADE_EXITS:
+        out.setdefault(key, move_r(last))
+    cost_r = cost_pct / risk_pct
+    return {k: v - cost_r for k, v in out.items()}
+
+
+def symbol_trades_fade(sym: str, cs: list, *, n_ema: int, k: float, cost: float,
+                       with_control: bool = True) -> list[dict]:
+    """Тот же триггер, сделка против движения, стоп 2 ATR."""
+    if len(cs) < max(n_ema, MEDIAN_BARS) + 50:
+        return []
+    a = atr(cs)
+    flip = {"long": "short", "short": "long"}
+    trades = []
+    for ev in entries(cs, n_ema=n_ema, k=k):
+        if ev["kind"] == "control" and not with_control:
+            continue
+        i0 = ev["i"]
+        if not a[i0 - 1]:
+            continue
+        entry = float(cs[i0][1])
+        side = flip[ev["side"]]
+        risk = 2 * a[i0 - 1] / entry * 100
+        r = simulate_fade(cs, i0, side=side, risk_pct=risk, cost_pct=cost)
+        if r is None:
+            continue
+        ts = int(cs[i0][0])
+        trades.append({"sym": sym, "side": side, "kind": ev["kind"], "stop": "atr2",
+                       "ts": ts, "year": datetime.fromtimestamp(ts / 1000, tz=timezone.utc).year,
+                       "risk_pct": risk, **r})
+    return trades
+
+
 # ── входы ───────────────────────────────────────────────────────────────────
 
 def entries(candles: list, *, n_ema: int, k: float) -> list[dict]:
@@ -245,36 +318,37 @@ def symbol_trades(sym: str, cs: list, *, n_ema: int, k: float, cost: float,
     return trades
 
 
-def summarize(trades: list[dict], *, n_ema: int, k: float, detail: bool = True) -> dict:
+def summarize(trades: list[dict], *, n_ema: int, k: float, detail: bool = True,
+              exits=EXITS, stops=("kama", "atr2")) -> dict:
     out: dict = {"n_ema": n_ema, "k": k, "groups": {}}
     if not trades:
         return out
     surge_ts = sorted(t["ts"] for t in trades if t["kind"] == "surge")
     cut = surge_ts[len(surge_ts) // 2] if surge_ts else None
     for side in ("short", "long"):
-        for stop_kind in ("kama", "atr2"):
+        for stop_kind in stops:
             sub = [t for t in trades if t["side"] == side and t["stop"] == stop_kind]
             surge = [t for t in sub if t["kind"] == "surge"]
             ctrl = [t for t in sub if t["kind"] == "control"]
-            g: dict = {"surge": {x: _summ(surge, x) for x in EXITS},
-                       "control": {x: _summ(ctrl, x) for x in EXITS},
+            g: dict = {"surge": {x: _summ(surge, x) for x in exits},
+                       "control": {x: _summ(ctrl, x) for x in exits},
                        "market_episodes": _episodes(surge),
                        "median_risk_pct": round(statistics.median(t["risk_pct"] for t in surge), 3) if surge else None}
             if detail and surge:
                 g["halves"] = {
-                    "first": {x: _summ([t for t in surge if t["ts"] < cut], x) for x in EXITS},
-                    "second": {x: _summ([t for t in surge if t["ts"] >= cut], x) for x in EXITS},
+                    "first": {x: _summ([t for t in surge if t["ts"] < cut], x) for x in exits},
+                    "second": {x: _summ([t for t in surge if t["ts"] >= cut], x) for x in exits},
                 }
-                g["by_year"] = {y: {x: _avg([t[x] for t in surge if t["year"] == y]) for x in EXITS}
+                g["by_year"] = {y: {x: _avg([t[x] for t in surge if t["year"] == y]) for x in exits}
                                 | {"n": sum(1 for t in surge if t["year"] == y)}
                                 for y in sorted({t["year"] for t in surge})}
                 by_sym = {}
                 for s in sorted({t["sym"] for t in surge}):
                     v = [t for t in surge if t["sym"] == s]
-                    by_sym[s] = {"n": len(v), **{x: _avg([t[x] for t in v]) for x in EXITS}}
+                    by_sym[s] = {"n": len(v), **{x: _avg([t[x] for t in v]) for x in exits}}
                 g["by_symbol"] = by_sym
                 g["symbols_positive"] = {x: f"{sum(1 for s in by_sym.values() if (s[x] or 0) > 0)}/{len(by_sym)}"
-                                         for x in EXITS}
+                                         for x in exits}
             out["groups"][f"{side}.{stop_kind}"] = g
     if cut:
         out["split_at"] = datetime.fromtimestamp(cut / 1000, tz=timezone.utc).isoformat()
@@ -299,9 +373,9 @@ def evaluate(data: dict[str, list], *, n_ema: int, k: float, cost_fn=None,
     return summarize(trades, n_ema=n_ema, k=k, detail=detail)
 
 
-def _neighbors_view(res: dict) -> dict:
-    return {g: {"n": v["surge"]["kama_exit"]["n"], "episodes": v["market_episodes"],
-                **{x: v["surge"][x]["avg_r"] for x in EXITS}}
+def _neighbors_view(res: dict, exits=EXITS) -> dict:
+    return {g: {"n": v["surge"][exits[0]]["n"], "episodes": v["market_episodes"],
+                **{x: v["surge"][x]["avg_r"] for x in exits}}
             for g, v in res["groups"].items()}
 
 
@@ -310,6 +384,8 @@ def _span(cs: list) -> list:
             datetime.fromtimestamp(cs[-1][0] / 1000, tz=timezone.utc).date().isoformat(), len(cs)]
 
 
+FADE_RULE = ("fade: тот же триггер (close против EMA и ATR%14 ≥ k×медиана 30д), сделка ПРОТИВ "
+             "движения, стоп 2 ATR, цели 1/2/3R и выход по времени 24/72 ч; control: то же при обычной волатильности")
 RULE = ("surge: close<EMA (short) / >EMA (long) и ATR%14 ≥ k×медиана 30д; "
         "control: тот же тренд при ATR% < k×медиана")
 
@@ -339,7 +415,7 @@ def _symbols() -> list[str]:
     return [x.strip() for x in raw.split(",") if x.strip()]
 
 
-def _worker(days: float, symbols: list[str]) -> None:
+def _worker(days: float, symbols: list[str], mode: str = "trend") -> None:
     from services import candle_store, tp_reachability
 
     acc = {cfg: [] for cfg in [PRIMARY] + NEIGHBORS}
@@ -365,16 +441,19 @@ def _worker(days: float, symbols: list[str]) -> None:
             if cs:
                 spans[sym] = _span(cs)
             cost = float(tp_reachability.round_trip_cost_pct(sym))
+            fn = symbol_trades_fade if mode == "fade" else symbol_trades
             for cfg in acc:
-                acc[cfg] += symbol_trades(sym, cs, n_ema=cfg[0], k=cfg[1], cost=cost,
-                                          with_control=cfg == PRIMARY)
+                acc[cfg] += fn(sym, cs, n_ema=cfg[0], k=cfg[1], cost=cost,
+                               with_control=cfg == PRIMARY)
             candle_store.forget(sym, "1h")   # память: свечи символа больше не нужны
             del cs
-        result = {"primary": summarize(acc[PRIMARY], n_ema=PRIMARY[0], k=PRIMARY[1]),
-                  "neighbors": {f"ema{n}_k{k}": _neighbors_view(summarize(acc[(n, k)], n_ema=n, k=k,
-                                                                          detail=False))
-                                for n, k in NEIGHBORS},
-                  "data_span": spans, "rule": RULE, "errors": errors}
+        kw = {"exits": FADE_EXITS, "stops": ("atr2",)} if mode == "fade" else {}
+        result = {"mode": mode,
+                  "primary": summarize(acc[PRIMARY], n_ema=PRIMARY[0], k=PRIMARY[1], **kw),
+                  "neighbors": {f"ema{n}_k{k}": _neighbors_view(
+                      summarize(acc[(n, k)], n_ema=n, k=k, detail=False, **kw), kw.get("exits", EXITS))
+                      for n, k in NEIGHBORS},
+                  "data_span": spans, "rule": FADE_RULE if mode == "fade" else RULE, "errors": errors}
         with _LOCK:
             _STATE.update({"status": "done", "result": result, "finished_at": time.time()})
     except Exception as exc:  # noqa: BLE001
@@ -382,19 +461,23 @@ def _worker(days: float, symbols: list[str]) -> None:
             _STATE.update({"status": "error", "error": str(exc)[:500]})
 
 
-def start_or_get(days: float = 1300.0, symbols: list[str] | None = None, refresh: bool = False) -> dict:
+def start_or_get(days: float = 1300.0, symbols: list[str] | None = None, refresh: bool = False,
+                 mode: str = "trend") -> dict:
     with _LOCK:
         st = dict(_STATE)
         if st.get("status") == "running":
-            return {"status": "computing", "progress": st.get("progress"), "started_at": st.get("started_at")}
-        if st.get("status") == "done" and not refresh and st.get("days") == days:
+            return {"status": "computing", "mode": st.get("mode"), "progress": st.get("progress"),
+                    "started_at": st.get("started_at")}
+        if (st.get("status") == "done" and not refresh and st.get("days") == days
+                and st.get("mode", "trend") == mode):
             return {"status": "done", "days": days, **st["result"]}
-        if st.get("status") == "error" and not refresh:
+        if st.get("status") == "error" and not refresh and st.get("mode", "trend") == mode:
             _STATE["status"] = "idle"
             return {"status": "error", "error": st.get("error"), "note": "повтори запрос — перезапуск"}
         syms = symbols or _symbols()
         _STATE.clear()
-        _STATE.update({"status": "running", "days": days, "started_at": time.time(), "progress": "0"})
-    threading.Thread(target=_worker, args=(days, syms), daemon=True).start()
-    return {"status": "computing", "progress": "0", "note": "история часовиков качается страницами; "
-            "повтори запрос через несколько минут"}
+        _STATE.update({"status": "running", "days": days, "mode": mode, "started_at": time.time(),
+                       "progress": "0"})
+    threading.Thread(target=_worker, args=(days, syms, mode), daemon=True).start()
+    return {"status": "computing", "mode": mode, "progress": "0",
+            "note": "история часовиков качается страницами; повтори запрос через несколько минут"}
