@@ -88,6 +88,7 @@ from routers.analytics import router as analytics_router
 from routers.audit import router as audit_router
 from routers.funding_arb import router as funding_arb_router
 from routers.grid import router as grid_router
+from routers.grid_v2 import router as grid_v2_router
 from routers.ml import router as ml_router
 from routers.payments import router as payments_router
 from routers.reports import router as reports_router
@@ -1015,6 +1016,7 @@ app.include_router(analytics_router)
 app.include_router(audit_router)
 app.include_router(funding_arb_router)
 app.include_router(grid_router)
+app.include_router(grid_v2_router)
 # (#audit-2026-08-27) /ml/status и /ml/shadow-report живут ЗДЕСЬ (routers/ml.py,
 # через MLIntelligenceHub) — раньше main.py ниже по файлу объявлял вторые,
 # другие реализации на тех же путях; FastAPI матчит первый зарегистрированный
