@@ -831,12 +831,25 @@ async def background_grid_loop():
         return
 
     interval = float(getattr(settings, "GRID_TICK_INTERVAL_SEC", 20.0))
+    v2 = None
     while grid_loop_enabled:
         try:
             if engine.store.is_enabled():
                 await asyncio.to_thread(engine.tick_all)
         except Exception as e:  # noqa: BLE001 — fail-open, цикл не падает
             log_event(logger, logging.ERROR, "grid_loop_error", error_type=type(e).__name__, error=str(e))
+        # (#grid-v2-2026-12-05) сетка v2 — свои боты, бумага
+        try:
+            if bool(getattr(settings, "GRID_V2_ENABLED", True)):
+                if v2 is None:
+                    from services.grid_v2_engine import GridV2Engine
+                    v2 = GridV2Engine()
+                if v2.has_work():
+                    res = await asyncio.to_thread(v2.tick)
+                    if res.get("stopped") or res.get("opened") or res.get("errors"):
+                        log_event(logger, logging.INFO, "grid_v2_tick", **{k: res[k] for k in ("stopped", "opened", "errors")})
+        except Exception as e:  # noqa: BLE001
+            log_event(logger, logging.ERROR, "grid_v2_loop_error", error_type=type(e).__name__, error=str(e))
         await asyncio.sleep(interval)
 
 

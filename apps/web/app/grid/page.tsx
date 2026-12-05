@@ -1,353 +1,435 @@
 "use client";
 
+// (#grid-v2-2026-12-05) Сетка v2 — OKX-подобная: диапазон, N ячеек, каждая
+// покупка закрывается продажей на соседнем уровне. Бумага. Старая корзина
+// с усреднением — на /grid/legacy.
+
 import { useEffect, useRef, useState } from "react";
+import Link from "next/link";
 import AppShell from "../../components/AppShell";
 import { apiGet, apiPost } from "../../lib/api";
 import { useVisiblePolling } from "../../lib/useVisiblePolling";
-import { Grid3x3, RefreshCw, Power, PlayCircle, XCircle } from "lucide-react";
+import { FlaskConical, Grid3x3, Play, Power, RefreshCw, Square, Wand2 } from "lucide-react";
 
-const REGIME_COLOR: Record<string, string> = {
-  long: "bg-emerald-600 text-white",
-  short: "bg-red-600 text-white",
-  neutral: "bg-slate-600 text-white",
+type Spec = {
+  lower: number;
+  upper: number;
+  grids: number;
+  mode: string;
+  spacing: string;
+  investment: number;
+  leverage: number;
+  stop_lower: number | null;
+  stop_upper: number | null;
+  step_pct?: number;
+  profit_per_grid_pct?: number;
 };
 
-export default function GridPage() {
+const MODE_LABEL: Record<string, string> = { neutral: "Нейтральная", long: "Лонг", short: "Шорт" };
+const STOP_LABEL: Record<string, string> = {
+  stop_lower: "стоп снизу",
+  stop_upper: "стоп сверху",
+  liquidated: "ликвидация",
+  horizon: "перецентровка",
+  manual: "вручную",
+};
+
+export default function GridV2Page() {
   const [state, setState] = useState<any>(null);
-  const [loading, setLoading] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [auto, setAuto] = useState(true);
   const loadingRef = useRef(false);
+
+  // форма нового бота
+  const [symbol, setSymbol] = useState("BTC/USDT");
+  const [mode, setMode] = useState("neutral");
+  const [leverage, setLeverage] = useState(1);
+  const [investment, setInvestment] = useState(50);
+  const [spec, setSpec] = useState<Spec | null>(null);
+  const [price, setPrice] = useState<number | null>(null);
+
+  // бэктест
+  const [bt, setBt] = useState<any>(null);
+  const [btBusy, setBtBusy] = useState(false);
 
   async function load() {
     if (loadingRef.current) return;
     loadingRef.current = true;
-    setLoading(true);
     try {
-      setState(await apiGet("/grid/state"));
+      const s = await apiGet("/grid/v2/state");
+      setState(s);
+      setErr(null);
+    } catch (e: any) {
+      setErr(e?.message || String(e));
     } finally {
       loadingRef.current = false;
-      setLoading(false);
-    }
-  }
-
-  async function toggle(enabled: boolean) {
-    const msg = enabled
-      ? "Включить умную сетку? Она пойдёт ПАРАЛЛЕЛЬНО тренду на свой карман маржи. Открытые тренд-ордера не трогаются."
-      : "Выключить сетку? Новые уровни не открываются; активные циклы можно закрыть вручную.";
-    if (!window.confirm(msg)) return;
-    setBusy(true);
-    try {
-      await apiPost(enabled ? "/grid/enable" : "/grid/disable");
-      await load();
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function runOnce() {
-    setBusy(true);
-    try {
-      await apiPost("/grid/run-once");
-      await load();
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function closeCycle(symbol: string) {
-    if (!window.confirm(`Закрыть цикл ${symbol} по рынку (вся корзина)?`)) return;
-    setBusy(true);
-    try {
-      await apiPost(`/grid/close/${encodeURIComponent(symbol)}`);
-      await load();
-    } finally {
-      setBusy(false);
     }
   }
 
   useEffect(() => {
     load();
   }, []);
+  useVisiblePolling(load, 10000, { immediate: false });
 
-  useVisiblePolling(load, 5000, { enabled: auto, immediate: false });
+  useEffect(() => {
+    const d = state?.defaults;
+    if (d && spec === null) {
+      setLeverage(Number(d.leverage) || 1);
+      setInvestment(Number(d.investment) || 50);
+    }
+    if (state?.symbols?.length && !state.symbols.includes(symbol)) setSymbol(state.symbols[0]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [state]);
 
-  const enabled = !!state?.enabled;
-  const cfg = state?.config || {};
-  const cycles = state?.cycles || [];
-  const history = state?.history || [];
+  async function run(fn: () => Promise<any>) {
+    setBusy(true);
+    try {
+      await fn();
+      setErr(null);
+    } catch (e: any) {
+      setErr(e?.message || String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const preview = () =>
+    run(async () => {
+      const q = new URLSearchParams({ symbol, mode, leverage: String(leverage), investment: String(investment) });
+      const p = await apiGet(`/grid/v2/preview?${q}`);
+      setSpec(p.spec);
+      setPrice(p.price);
+    });
+
+  const create = () =>
+    run(async () => {
+      if (!spec) return;
+      const msg = `Запустить ${MODE_LABEL[spec.mode] || spec.mode} сетку ${symbol}: ${fmt(spec.lower)}–${fmt(spec.upper)}, ${spec.grids} сеток, плечо ${spec.leverage}×, маржа ${spec.investment} USDT (бумага)?`;
+      if (!window.confirm(msg)) return;
+      await apiPost("/grid/v2/bots", { symbol, spec: { ...spec, mode, leverage, investment } });
+      setSpec(null);
+      await load();
+    });
+
+  const stopBot = (id: string, sym: string) =>
+    run(async () => {
+      if (!window.confirm(`Остановить сетку ${sym} и закрыть позицию по рынку?`)) return;
+      await apiPost(`/grid/v2/bots/${id}/stop`);
+      await load();
+    });
+
+  const toggleAuto = () =>
+    run(async () => {
+      const next = !state?.auto;
+      const msg = next
+        ? `Включить авто-режим? Движок сам откроет ${MODE_LABEL[state?.defaults?.mode] || ""} сетку на каждом символе (${(state?.symbols || []).join(", ")}) по авто-параметрам и будет перецентровывать её каждые ${state?.defaults?.restart_hours} ч. Бумага.`
+        : "Выключить авто-режим? Открытые сетки продолжат работать до стопа или ручной остановки.";
+      if (!window.confirm(msg)) return;
+      await apiPost("/grid/v2/auto", { enabled: next });
+      await load();
+    });
+
+  async function backtest() {
+    setBtBusy(true);
+    try {
+      const q = new URLSearchParams({ symbol, mode, leverage: String(leverage), days: "60" });
+      setBt({ ...(await apiGet(`/grid/v2/backtest?${q}`)), _key: `${symbol} · ${MODE_LABEL[mode]} · ${leverage}×` });
+      setErr(null);
+    } catch (e: any) {
+      setErr(e?.message || String(e));
+    } finally {
+      setBtBusy(false);
+    }
+  }
+
+  const bots: any[] = state?.bots || [];
+  const history: any[] = state?.history || [];
+  const totals = state?.totals || {};
 
   return (
     <AppShell>
       <header className="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
         <div>
           <h1 className="flex items-center gap-3 text-3xl font-bold text-emerald-300">
-            <Grid3x3 /> Smart Grid
+            <Grid3x3 /> Сетка
           </h1>
           <p className="mt-1 max-w-3xl text-sm text-emerald-100/60">
-            Адаптивная сетка (ATR-шаг, EMA200/RSI-регайм) на swap. Параллельно тренду, свой карман маржи, тренд-ордера не трогает. Сейчас paper.
+            Как контрактная сетка OKX: диапазон делится на ячейки, каждая покупка закрывается продажей на соседнем уровне
+            (в шорт-ячейках — наоборот). Выход цены за край — стоп и пауза. Бумага, реальных ордеров нет.{" "}
+            <Link href="/grid/legacy" className="underline decoration-dotted hover:text-emerald-200">
+              Старая сетка
+            </Link>
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
-          <label className="flex items-center gap-2 text-sm text-emerald-100/70">
-            <input type="checkbox" checked={auto} onChange={(e) => setAuto(e.target.checked)} /> авто 5с
-          </label>
           <button onClick={load} className="flex items-center gap-2 rounded-xl bg-emerald-900 px-4 py-2 text-sm font-semibold hover:bg-emerald-800">
-            <RefreshCw size={16} />{loading ? "..." : "Обновить"}
-          </button>
-          <button onClick={runOnce} disabled={busy || !enabled} className="flex items-center gap-2 rounded-xl bg-cyan-800 px-4 py-2 text-sm font-semibold hover:bg-cyan-700 disabled:opacity-40">
-            <PlayCircle size={16} /> Тик
+            <RefreshCw size={16} /> Обновить
           </button>
           <button
-            onClick={() => toggle(!enabled)}
-            disabled={busy}
-            className={"flex items-center gap-2 rounded-xl px-4 py-2 text-sm font-bold disabled:opacity-50 " + (enabled ? "bg-red-500 text-slate-950 hover:bg-red-400" : "bg-emerald-500 text-slate-950 hover:bg-emerald-400")}
+            onClick={toggleAuto}
+            disabled={busy || !state}
+            className={
+              "flex items-center gap-2 rounded-xl px-4 py-2 text-sm font-bold disabled:opacity-50 " +
+              (state?.auto ? "bg-red-500 text-slate-950 hover:bg-red-400" : "bg-emerald-500 text-slate-950 hover:bg-emerald-400")
+            }
           >
-            <Power size={16} /> {enabled ? "Выключить сетку" : "Включить сетку"}
+            <Power size={16} /> {state?.auto ? "Выключить авто" : "Включить авто"}
           </button>
         </div>
       </header>
 
+      {err && <div className="rounded-xl border border-red-900 bg-red-950/30 px-4 py-2 text-sm text-red-200">{err}</div>}
+
+      <div className="rounded-2xl border border-amber-900/60 bg-amber-950/20 p-4 text-sm text-amber-100/90">
+        Бэктест 05.12 (60 дней, BTC/ETH/SOL, перезапуск каждые 48 ч): если вычесть ход цены, собственный доход сетки около нуля
+        во всех режимах, и ни один из 27 наборов параметров не сохранил плюс во второй половине. Плюс шорт-сетки за этот
+        период объясняется падением рынка. Поэтому сетка работает только на бумаге и копит статистику.
+      </div>
+
       <section className="grid grid-cols-2 gap-4 md:grid-cols-3 xl:grid-cols-6">
-        <Card title="Статус" value={enabled ? "ВКЛ" : "ВЫКЛ"} tone={enabled ? "good" : "warn"} />
-        <Card title="Активных циклов" value={state?.active_cycles ?? 0} />
-        <Card title="Карман маржи" value={`${fmt(state?.margin_envelope_usdt)} USDT`} sub={`занято ${fmt(state?.grid_used_margin_usdt)}`} />
-        <Card title="Свободно в кармане" value={`${fmt(state?.grid_free_margin_usdt)} USDT`} />
-        <Card title="Реализ. PnL" value={`${fmt(state?.realized_pnl_usdt)} USDT`} tone={(state?.realized_pnl_usdt ?? 0) < 0 ? "bad" : "good"} />
-        <Card title="Закрыто циклов" value={state?.closed_cycles ?? 0} />
+        <Card title="Авто-режим" value={state?.auto ? "ВКЛ" : "ВЫКЛ"} tone={state?.auto ? "good" : "warn"} sub={state ? `${MODE_LABEL[state.defaults?.mode] || ""} · ${state.defaults?.leverage}×` : ""} />
+        <Card title="Работает сеток" value={bots.length} />
+        <Card title="Нереализ. итог" value={`${fmt(totals.open_unrealized_usdt)} USDT`} tone={tone(totals.open_unrealized_usdt)} />
+        <Card title="Закрыто сеток" value={totals.closed ?? 0} sub={`в плюсе ${totals.wins ?? 0}`} />
+        <Card title="Реализ. итог" value={`${fmt(totals.realized_usdt)} USDT`} tone={tone(totals.realized_usdt)} />
+        <Card title="Маржа бота" value={`${fmt(state?.defaults?.investment, 0)} USDT`} sub={`перецентр. ${state?.defaults?.restart_hours ?? "—"} ч · пауза ${state?.defaults?.cooldown_hours ?? "—"} ч`} />
       </section>
 
-      {/* (#grid-envelope-sizing-2026-09-07) Расчёт размера уровня по символам.
-          Отказ по минимуму площадки виден только здесь: раньше он попадал лишь
-          в лог Render и был неотличим от «движок не работает». */}
-      {state?.sizing && Object.keys(state.sizing).length > 0 && (
-        <section className="rounded-2xl border border-emerald-900 bg-black/30 p-5">
-          <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
-            <h2 className="text-sm font-semibold uppercase tracking-wide text-emerald-100/50">
-              Расчёт размера уровня
-            </h2>
-            <span className="text-xs text-emerald-100/40">
-              рынок {state?.market_type || "—"} · лестница{" "}
-              {state?.ladder_shape === "long_only" ? "только покупки (спот)" : "в обе стороны"}
-            </span>
-          </div>
-          <div className="space-y-2">
-            {Object.entries(state.sizing).map(([symbol, raw]: [string, any]) => (
-              <div key={symbol} className="rounded-xl border border-emerald-950 bg-black/20 p-3 text-xs">
-                <div className="flex flex-wrap items-baseline justify-between gap-2">
-                  <span className="text-sm font-semibold text-emerald-200">{symbol}</span>
-                  <span className="text-emerald-100/60">
-                    бюджет {fmt(raw?.budget_usdt)} USDT · уровней {raw?.levels ?? "—"}
-                  </span>
-                </div>
-                <div className="mt-1 text-emerald-100/60">
-                  уровень от {fmt(raw?.smallest_level_usdt)} до {fmt(raw?.largest_level_usdt)} USDT
-                </div>
-                {raw?.blocked ? (
-                  <div className="mt-2 rounded-lg border border-amber-900/60 bg-amber-950/20 px-2 py-1 text-amber-100">
-                    цикл не открыт: {raw.blocked}
-                  </div>
-                ) : (
-                  <div className="mt-2 text-emerald-100/40">лестница проходит минимумы площадки</div>
-                )}
-              </div>
-            ))}
-          </div>
-        </section>
-      )}
-
-      {/* Конфиг */}
+      {/* Новая сетка */}
       <section className="rounded-2xl border border-emerald-900 bg-black/30 p-5">
-        <h2 className="mb-3 text-sm font-semibold uppercase tracking-wide text-emerald-100/50">Параметры (env)</h2>
-        <div className="flex flex-wrap gap-2 text-xs text-emerald-100/70">
-          <Chip>пары: {(cfg.symbols || []).join(", ") || "—"}</Chip>
-          <Chip>ТФ {cfg.timeframe}</Chip>
-          <Chip>линий {cfg.lines}</Chip>
-          {/* (#grid-envelope-sizing-2026-09-07) Базового ордера-константы
-              больше нет: размер уровня выводится из конверта на каждом
-              открытии. Фактические числа — в блоке «Расчёт размера» ниже. */}
-          <Chip>мин. уровень {cfg.min_level_usdt} USDT</Chip>
-          <Chip>m_vol {cfg.vol_multiplier}</Chip>
-          <Chip>m_step {cfg.step_multiplier}</Chip>
-          <Chip>k_vol {cfg.vol_coeff_k}</Chip>
-          <Chip>TP +{cfg.tp_pct}%</Chip>
-          <Chip>SL {cfg.sl_atr_mult}·ATR</Chip>
-          <Chip>max орд. {cfg.max_safety_orders}</Chip>
-          <Chip>карман {cfg.max_used_margin_pct}%</Chip>
-          <Chip>рынок {cfg.market}</Chip>
-          {/* (#grid-flip-2026-07-09) Анти-пила: видно, с какими порогами живёт флип */}
-          <Chip>NEUTRAL-зона ±{cfg.regime_band_pct}%</Chip>
-          <Chip>flip confirm {cfg.flip_confirm_ticks} тик.</Chip>
-          <Chip>flip cooldown {cfg.flip_cooldown_sec != null ? Math.round(cfg.flip_cooldown_sec / 60) : "—"} мин</Chip>
-          {/* (#grid-neutral-only-2026-07-24) сетка = range-инструмент: направленные корзины выкл, комиссия мейкерская */}
-          <Chip>{cfg.directional_enabled ? "directional: ON" : "только NEUTRAL"}</Chip>
-          <Chip>fee {cfg.fee_round_pct != null ? cfg.fee_round_pct : "—"}% round</Chip>
+        <h2 className="mb-4 text-sm font-semibold uppercase tracking-wide text-emerald-100/50">Новая сетка</h2>
+        <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+          <Field label="Символ">
+            <select value={symbol} onChange={(e) => { setSymbol(e.target.value); setSpec(null); }} className={inputCls}>
+              {(state?.symbols || [symbol]).map((s: string) => (
+                <option key={s}>{s}</option>
+              ))}
+            </select>
+          </Field>
+          <Field label="Режим">
+            <select value={mode} onChange={(e) => { setMode(e.target.value); setSpec(null); }} className={inputCls}>
+              {Object.entries(MODE_LABEL).map(([k, v]) => (
+                <option key={k} value={k}>{v}</option>
+              ))}
+            </select>
+          </Field>
+          <Field label="Плечо">
+            <input type="number" min={1} max={20} step={1} value={leverage} onChange={(e) => setLeverage(Number(e.target.value) || 1)} className={inputCls} />
+          </Field>
+          <Field label="Маржа, USDT">
+            <input type="number" min={5} step={5} value={investment} onChange={(e) => setInvestment(Number(e.target.value) || 0)} className={inputCls} />
+          </Field>
         </div>
-      </section>
 
-      {/* Активные циклы */}
-      <section className="space-y-4">
-        <h2 className="text-xl font-semibold text-emerald-200">Активные циклы</h2>
-        {cycles.length === 0 && (
-          <div className="rounded-2xl border border-emerald-950 bg-black/20 p-6 text-center text-emerald-100/50">
-            {enabled ? "Циклов нет — сетка ждёт условий регайма / движения цены к уровням." : "Сетка выключена."}
+        <div className="mt-4 flex flex-wrap gap-2">
+          <button onClick={preview} disabled={busy} className="flex items-center gap-2 rounded-xl bg-cyan-800 px-4 py-2 text-sm font-semibold hover:bg-cyan-700 disabled:opacity-40">
+            <Wand2 size={16} /> Авто-параметры
+          </button>
+          <button onClick={backtest} disabled={btBusy} className="flex items-center gap-2 rounded-xl bg-slate-800 px-4 py-2 text-sm font-semibold hover:bg-slate-700 disabled:opacity-40">
+            <FlaskConical size={16} /> {btBusy ? "Считаю 60 дней…" : "Бэктест 60 дней"}
+          </button>
+        </div>
+
+        {spec && (
+          <div className="mt-5 grid gap-4 lg:grid-cols-[1fr_220px]">
+            <div>
+              <div className="grid grid-cols-2 gap-3 md:grid-cols-3">
+                <Field label="Нижняя граница">
+                  <input type="number" value={round(spec.lower)} onChange={(e) => setSpec({ ...spec, lower: Number(e.target.value) })} className={inputCls} />
+                </Field>
+                <Field label="Верхняя граница">
+                  <input type="number" value={round(spec.upper)} onChange={(e) => setSpec({ ...spec, upper: Number(e.target.value) })} className={inputCls} />
+                </Field>
+                <Field label="Число сеток">
+                  <input type="number" min={2} max={200} value={spec.grids} onChange={(e) => setSpec({ ...spec, grids: Math.max(2, Number(e.target.value) || 2) })} className={inputCls} />
+                </Field>
+                <Field label="Шаг">
+                  <select value={spec.spacing} onChange={(e) => setSpec({ ...spec, spacing: e.target.value })} className={inputCls}>
+                    <option value="geometric">Геометрический</option>
+                    <option value="arithmetic">Арифметический</option>
+                  </select>
+                </Field>
+                <Field label="Стоп снизу">
+                  <input type="number" value={round(spec.stop_lower)} onChange={(e) => setSpec({ ...spec, stop_lower: Number(e.target.value) || null })} className={inputCls} />
+                </Field>
+                <Field label="Стоп сверху">
+                  <input type="number" value={round(spec.stop_upper)} onChange={(e) => setSpec({ ...spec, stop_upper: Number(e.target.value) || null })} className={inputCls} />
+                </Field>
+              </div>
+              <div className="mt-3 flex flex-wrap gap-2 text-xs text-emerald-100/70">
+                <Chip>цена {fmt(price)}</Chip>
+                <Chip>шаг ≈ {fmt(stepPct(spec), 3)}%</Chip>
+                <Chip>доход круга ≈ {fmt(stepPct(spec) - 0.04, 3)}% (после maker-комиссий)</Chip>
+                <Chip>номинал {fmt(spec.investment * spec.leverage, 0)} USDT</Chip>
+              </div>
+              <button onClick={create} disabled={busy} className="mt-4 flex items-center gap-2 rounded-xl bg-emerald-500 px-5 py-2 text-sm font-bold text-slate-950 hover:bg-emerald-400 disabled:opacity-40">
+                <Play size={16} /> Запустить (бумага)
+              </button>
+            </div>
+            <Ladder spec={spec} price={price} />
           </div>
         )}
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-          {cycles.map((c: any) => (
-            <div key={c.symbol} className="rounded-2xl border border-emerald-900 bg-black/30 p-5">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <h3 className="text-lg font-bold text-emerald-200">{c.symbol}</h3>
-                  <span className={`rounded-lg px-2 py-1 text-xs font-bold ${REGIME_COLOR[c.regime] || "bg-slate-600 text-white"}`}>{c.regime}</span>
-                  {c.regime_now && c.regime_now !== c.regime && (
-                    <span className={`rounded-lg px-2 py-1 text-xs font-bold ${REGIME_COLOR[c.regime_now] || "bg-slate-600 text-white"}`} title="живой регайм отличается от регайма цикла">→ {c.regime_now}</span>
-                  )}
-                  {c.frozen && (
-                    <span
-                      className={`rounded-lg px-2 py-1 text-xs font-bold ${
-                        c.vol_regime === "breakout"
-                          ? "bg-orange-900/70 text-orange-200"
-                          : "bg-sky-900/70 text-sky-200"
-                      }`}
-                      title={freezeReasonText(c)}
-                    >
-                      ❄ {c.vol_regime === "breakout" ? "заморожен: пробой" : "заморожен"}
-                    </span>
-                  )}
-                  {(c.flip_streak ?? 0) > 0 && (
-                    <span className="rounded-lg bg-amber-900/70 px-2 py-1 text-xs font-bold text-amber-200" title="тиков подряд против цикла; при достижении порога — разворот">↻ {c.flip_streak}</span>
-                  )}
-                  {c.fills_paused && (
-                    <span className="rounded-lg bg-orange-900/70 px-2 py-1 text-xs font-bold text-orange-200" title={`причина: ${c.fills_paused}`}>⏸ добор на паузе</span>
-                  )}
-                  {!(cfg.symbols || []).includes(c.symbol) && (
-                    <span className="rounded-lg bg-zinc-800 px-2 py-1 text-xs font-bold text-zinc-300" title="символ убран из GRID_SYMBOLS: цикл обслуживается до выхода, новые не откроются">де-листнут</span>
-                  )}
-                </div>
-                <button onClick={() => closeCycle(c.symbol)} className="flex items-center gap-1 rounded-lg bg-red-800/70 px-3 py-1 text-xs hover:bg-red-700">
-                  <XCircle size={14} /> закрыть
-                </button>
-              </div>
 
-              {/* Живой регайм — ВСЕГДА виден: спокойный long не путать с «нет данных» */}
-              <LiveRegime c={c} confirm={cfg.flip_confirm_ticks ?? 3} band={cfg.regime_band_pct} />
+        {bt && <BacktestPanel bt={bt} />}
+      </section>
 
-              <div className="mt-3 grid grid-cols-2 gap-2 text-sm md:grid-cols-3">
-                <Metric k="Якорь" v={fmt(c.anchor, 4)} />
-                <Metric k="ATR" v={fmt(c.atr, 4)} />
-                <Metric k="EMA200/RSI" v={c.ind ? `${fmt(c.ind.ema, 2)} / ${fmt(c.ind.rsi, 1)}` : "—"} />
-                <Metric k="Уровни" v={`${c.levels_filled}/${c.levels_total}`} />
-                <Metric k="Сред. цена" v={c.position ? fmt(c.position.avg_price, 4) : "—"} />
-                <Metric k="Нетто кол-во" v={c.position ? fmt(c.position.net_qty, 4) : "—"} />
-                <Metric k="Безубыток" v={fmt(c.breakeven, 4)} />
-                <Metric k="TP" v={fmt(c.tp_price, 4)} tone="good" />
-                <Metric k="SL" v={fmt(c.sl_price, 4)} tone="bad" />
-                <Metric k="Цена" v={fmt(c.last_price, 4)} />
-                <Metric k="Unreal PnL" v={`${fmt(c.unrealized_pnl)} USDT`} tone={(c.unrealized_pnl ?? 0) < 0 ? "bad" : "good"} />
-              </div>
-
-              {/* Лестница уровней */}
-              <div className="mt-3 overflow-x-auto">
-                <table className="w-full min-w-[360px] text-left text-xs">
-                  <thead className="text-emerald-100/40">
-                    <tr><th className="py-1 pr-2">#</th><th className="pr-2">side</th><th className="pr-2">price</th><th className="pr-2">vol</th><th className="pr-2">dist%</th><th>fill</th></tr>
-                  </thead>
-                  <tbody>
-                    {(c.levels || []).map((lv: any, i: number) => (
-                      <tr key={i} className={"border-t border-emerald-950/60 " + (lv.filled ? "text-emerald-100" : "text-emerald-100/40")}>
-                        <td className="py-0.5 pr-2">{lv.n}</td>
-                        <td className={"pr-2 " + (lv.side === "buy" ? "text-emerald-300" : "text-red-300")}>{lv.side}</td>
-                        <td className="pr-2 font-mono">{fmt(lv.price, 4)}</td>
-                        <td className="pr-2 font-mono">{fmt(lv.volume, 4)}</td>
-                        <td className="pr-2">{lv.distance_pct}%</td>
-                        <td>{lv.filled ? "✓" : "—"}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
+      {/* Работающие сетки */}
+      <section className="space-y-4">
+        <h2 className="text-xl font-semibold text-emerald-200">Работающие сетки</h2>
+        {bots.length === 0 && (
+          <div className="rounded-2xl border border-emerald-950 bg-black/20 p-6 text-center text-emerald-100/50">
+            Сеток нет. {state?.auto ? "Авто-режим откроет их на следующем тике." : "Запустите вручную или включите авто-режим."}
+          </div>
+        )}
+        <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
+          {bots.map((b) => (
+            <BotCard key={b.id} bot={b} onStop={() => stopBot(b.id, b.symbol)} busy={busy} />
           ))}
         </div>
       </section>
 
       {/* История */}
-      {history.length > 0 && (
-        <section className="rounded-2xl border border-emerald-900 bg-black/30 p-5">
-          <h2 className="mb-3 text-xl font-semibold text-emerald-200">История циклов (последние)</h2>
+      <section className="rounded-2xl border border-emerald-900 bg-black/30 p-5">
+        <h2 className="mb-3 text-sm font-semibold uppercase tracking-wide text-emerald-100/50">Закрытые сетки</h2>
+        {history.length === 0 ? (
+          <div className="text-sm text-emerald-100/40">Пока пусто.</div>
+        ) : (
           <div className="overflow-x-auto">
-            <table className="w-full min-w-[520px] text-left text-sm">
-              <thead className="text-emerald-100/50">
-                <tr><th className="py-1 pr-3">Symbol</th><th className="pr-3">Regime</th><th className="pr-3">Причина</th><th className="pr-3">Цена закр.</th><th>Realized PnL</th></tr>
+            <table className="w-full text-left text-sm">
+              <thead className="text-xs uppercase text-emerald-100/40">
+                <tr>
+                  <th className="py-2 pr-4">Символ</th>
+                  <th className="pr-4">Режим</th>
+                  <th className="pr-4">Диапазон</th>
+                  <th className="pr-4">Кругов</th>
+                  <th className="pr-4">Доход сетки</th>
+                  <th className="pr-4">Итог</th>
+                  <th className="pr-4">Закрыта</th>
+                  <th>Причина</th>
+                </tr>
               </thead>
               <tbody>
-                {[...history].reverse().map((h: any, i: number) => (
-                  <tr key={i} className="border-t border-emerald-950">
-                    <td className="py-1 pr-3 font-semibold text-emerald-200">{h.symbol}</td>
-                    <td className="pr-3">{h.regime}</td>
-                    <td className="pr-3 text-emerald-100/70">{h.close_reason}</td>
-                    <td className="pr-3 font-mono">{fmt(h.close_price, 4)}</td>
-                    <td className={(h.realized_pnl ?? 0) < 0 ? "text-red-300" : "text-emerald-300"}>{fmt(h.realized_pnl)} USDT</td>
+                {history.map((h) => (
+                  <tr key={h.id} className="border-t border-emerald-950/70">
+                    <td className="py-2 pr-4 font-semibold text-emerald-200">{h.symbol}{h.auto ? " · авто" : ""}</td>
+                    <td className="pr-4">{MODE_LABEL[h.spec?.mode] || h.spec?.mode} {h.spec?.leverage}×</td>
+                    <td className="pr-4 text-emerald-100/70">{fmt(h.spec?.lower)}–{fmt(h.spec?.upper)}</td>
+                    <td className="pr-4">{h.summary?.round_trips}</td>
+                    <td className="pr-4">{fmt(h.summary?.grid_profit)}</td>
+                    <td className={"pr-4 font-semibold " + toneCls(h.summary?.return_pct)}>{fmt(h.summary?.return_pct)}%</td>
+                    <td className="pr-4 text-emerald-100/60">{h.stopped_at ? new Date(h.stopped_at).toLocaleString("ru-RU") : "—"}</td>
+                    <td className="text-emerald-100/60">{STOP_LABEL[h.summary?.stopped] || h.summary?.stopped || "—"}</td>
                   </tr>
                 ))}
               </tbody>
             </table>
           </div>
-        </section>
-      )}
+        )}
+      </section>
     </AppShell>
   );
 }
 
-/** (#ui-audit-2026-09-03) Почему цикл заморожен — по фактическим полям, а не
- *  по единственному предположению. `dist_atr` = |цена − EMA| / ATR: сетка
- *  усредняется против движения, поэтому на пробое добор выключается намеренно.
- *  Без этой строки поведение выглядело поломкой, а не защитой. */
-function freezeReasonText(c: any) {
-  const dist = typeof c.dist_atr === "number" ? c.dist_atr.toFixed(2) : null;
+// ── части ────────────────────────────────────────────────────────────────────
 
-  if (c.vol_regime === "breakout") {
-    return `пробой: цена в ${dist ?? "?"} ATR от EMA — добор выключен, чтобы не усредняться против движения. Выходы работают`;
-  }
-  if (c.vol_regime === "range_pending") {
-    return `возврат в диапазон подтверждается (${c.range_streak ?? 0} тиков), добор пока выключен`;
-  }
-  if (c.regime_now === "neutral") {
-    return "боковик у EMA — добор заморожен, выходы работают";
-  }
-  return `добор заморожен${dist ? ` (дистанция ${dist} ATR)` : ""}, выходы работают`;
+function BotCard({ bot, onStop, busy }: { bot: any; onStop: () => void; busy: boolean }) {
+  const s = bot.summary || {};
+  const sp: Spec = bot.spec;
+  return (
+    <div className="rounded-2xl border border-emerald-900 bg-black/30 p-5">
+      <div className="flex items-start justify-between gap-3">
+        <div>
+          <div className="flex items-center gap-2 text-lg font-bold text-emerald-200">
+            {bot.symbol}
+            <span className="rounded-full bg-slate-700 px-2 py-0.5 text-xs font-semibold text-white">{MODE_LABEL[sp.mode] || sp.mode}</span>
+            <span className="rounded-full border border-emerald-800 px-2 py-0.5 text-xs text-emerald-100/70">{sp.leverage}×</span>
+            {bot.auto && <span className="rounded-full border border-cyan-800 px-2 py-0.5 text-xs text-cyan-200">авто</span>}
+          </div>
+          <div className="mt-1 text-xs text-emerald-100/50">
+            {fmt(sp.lower)}–{fmt(sp.upper)} · {sp.grids} сеток · шаг {fmt(sp.step_pct, 3)}% · стопы {fmt(sp.stop_lower)} / {fmt(sp.stop_upper)}
+          </div>
+          <div className="mt-0.5 text-xs text-emerald-100/40">с {new Date(bot.created_at).toLocaleString("ru-RU")}</div>
+        </div>
+        <button onClick={onStop} disabled={busy} className="flex items-center gap-1 rounded-lg bg-red-900/70 px-3 py-1.5 text-xs font-semibold text-red-100 hover:bg-red-800 disabled:opacity-40">
+          <Square size={12} /> Стоп
+        </button>
+      </div>
+      <div className="mt-4 grid gap-4 md:grid-cols-[1fr_180px]">
+        <div className="text-sm">
+          <Metric k="Итог" v={`${fmt(s.equity - sp.investment)} USDT (${fmt(s.return_pct)}%)`} tone={s.return_pct >= 0 ? "good" : "bad"} />
+          <Metric k="Доход сетки" v={`${fmt(s.grid_profit)} USDT`} tone="good" />
+          <Metric k="Нереализовано" v={`${fmt(s.unrealized)} USDT`} tone={s.unrealized >= 0 ? "good" : "bad"} />
+          <Metric k="Комиссии" v={`${fmt(s.fees)} USDT`} />
+          <Metric k="Кругов / исполнений" v={`${s.round_trips} / ${s.fills}`} />
+          <Metric k="Позиция" v={`${fmt(s.position_qty, 6)} · занято ячеек ${bot.cells_holding}/${bot.cells_total}`} />
+          <Metric k="Макс. просадка" v={`${fmt(s.max_drawdown_pct)}%`} />
+          <Metric k="Цена" v={fmt(s.last_price)} />
+        </div>
+        <Ladder spec={sp} price={s.last_price} levels={bot.levels} compact />
+      </div>
+    </div>
+  );
 }
 
-function LiveRegime({ c, confirm, band }: { c: any; confirm: number; band?: number }) {
-  const cycle = c.regime;
-  const now = c.regime_now;
-  let txt: string, cls: string;
-  if (!now) {
-    txt = "нет живых данных регайма"; cls = "text-slate-400";
-  } else if (c.flip_cooldown) {
-    txt = `кулдаун после флипа — развороты заблокированы, даём направлению отработать`; cls = "text-violet-300";
-  } else if (c.frozen) {
-    // (#ui-audit-2026-09-03) Раньше здесь стояло безусловное «боковик», и это
-    // была неверная причина: механизмов заморозки два и они противоположны —
-    // боковик у EMA и ПРОБОЙ от неё. Сетка усредняется против движения, поэтому
-    // в пробое добор выключается специально, чтобы не ловить нож.
-    txt = freezeReasonText(c); cls = c.vol_regime === "breakout" ? "text-orange-300" : "text-sky-300";
-  } else if (now === "neutral") {
-    txt = `боковик ±${band ?? "?"}% у EMA — родная среда сетки`; cls = "text-sky-300";
-  } else if (now !== cycle) {
-    txt = `разворот зреет: ${c.flip_streak ?? 0}/${confirm} тиков → ${now}`; cls = "text-amber-300";
-  } else {
-    txt = "рынок подтверждает направление сетки"; cls = "text-emerald-300";
-  }
+function Ladder({ spec, price, levels, compact }: { spec: Spec; price: number | null; levels?: number[]; compact?: boolean }) {
+  const lv = levels && levels.length ? levels : makeLevels(spec);
+  const lo = spec.stop_lower ?? spec.lower;
+  const hi = spec.stop_upper ?? spec.upper;
+  const span = hi - lo || 1;
+  const y = (p: number) => 100 - ((p - lo) / span) * 100;
+  const h = compact ? 200 : 260;
   return (
-    <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border border-emerald-950 bg-black/20 px-3 py-1.5 text-xs">
-      <span className="text-emerald-100/50">цикл встал:</span>
-      <span className={`rounded px-1.5 py-0.5 font-bold ${REGIME_COLOR[cycle] || "bg-slate-600 text-white"}`}>{cycle}</span>
-      <span className="text-emerald-100/50">рынок сейчас:</span>
-      <span className={`rounded px-1.5 py-0.5 font-bold ${REGIME_COLOR[now] || "bg-slate-700 text-white"}`}>{now ?? "—"}</span>
-      <span className={`ml-auto font-semibold ${cls}`}>{txt}</span>
+    <div className="relative rounded-xl border border-emerald-950 bg-black/40" style={{ height: h }}>
+      <div className="absolute inset-x-0 border-t border-dashed border-red-500/60" style={{ top: `${y(lo)}%` }} />
+      <div className="absolute inset-x-0 border-t border-dashed border-red-500/60" style={{ top: `${y(hi)}%` }} />
+      {lv.map((p, i) => (
+        <div key={i} className="absolute inset-x-3 border-t border-emerald-700/40" style={{ top: `${y(p)}%` }} />
+      ))}
+      {price != null && price >= lo && price <= hi && (
+        <div className="absolute inset-x-0 flex items-center" style={{ top: `${y(price)}%` }}>
+          <div className="h-0.5 w-full bg-amber-400" />
+          <span className="absolute right-1 -translate-y-1/2 rounded bg-amber-400 px-1 text-[10px] font-bold text-slate-950">{fmt(price)}</span>
+        </div>
+      )}
+      <span className="absolute left-1 top-1 text-[10px] text-red-300/80">стоп {fmt(hi)}</span>
+      <span className="absolute bottom-1 left-1 text-[10px] text-red-300/80">стоп {fmt(lo)}</span>
     </div>
+  );
+}
+
+function BacktestPanel({ bt }: { bt: any }) {
+  const ab = bt.alpha_beta || {};
+  const halves = bt.alpha_beta_halves || [];
+  return (
+    <div className="mt-5 rounded-xl border border-slate-800 bg-slate-950/40 p-4 text-sm">
+      <div className="mb-2 font-semibold text-emerald-200">Бэктест: {bt._key} · {bt.grids_run} сеток по 48 ч</div>
+      <div className="grid grid-cols-2 gap-x-6 md:grid-cols-3">
+        <Metric k="Средняя сетка" v={`${fmt(bt.mean_return_pct)}%`} tone={bt.mean_return_pct >= 0 ? "good" : "bad"} />
+        <Metric k="По половинам" v={(bt.mean_return_pct_halves || []).map((x: number) => `${fmt(x)}%`).join(" / ")} />
+        <Metric k="Сложный итог" v={`${fmt(bt.compounded_return_pct)}%`} tone={bt.compounded_return_pct >= 0 ? "good" : "bad"} />
+        <Metric k="Альфа сетки" v={`${fmt(ab.alpha_pct, 3)}% ± ${fmt(ab.alpha_se, 3)}`} tone={ab.alpha_pct > 2 * ab.alpha_se ? "good" : "default"} />
+        <Metric k="Альфа по половинам" v={halves.map((h: any) => (h ? `${fmt(h.alpha_pct, 3)}%` : "—")).join(" / ")} />
+        <Metric k="Бета (ставка на ход)" v={fmt(ab.beta, 3)} />
+        <Metric k="Худшая / лучшая" v={`${fmt(bt.worst_grid_pct)}% / ${fmt(bt.best_grid_pct)}%`} />
+        <Metric k="Кругов" v={bt.round_trips} />
+        <Metric k="Окончания" v={Object.entries(bt.ended_by || {}).map(([k, v]) => `${STOP_LABEL[k] || k} ${v}`).join(", ")} />
+      </div>
+      <p className="mt-3 text-xs text-emerald-100/50">
+        Альфа — доход сетки при нулевом ходе цены за её жизнь. Перевес у сетки есть, только если альфа больше двух своих
+        ошибок и положительна в обеих половинах. Бета — часть результата, которую дала ставка на направление.
+      </p>
+    </div>
+  );
+}
+
+const inputCls = "w-full rounded-lg border border-emerald-900 bg-black/40 px-3 py-2 text-sm text-emerald-100 focus:border-emerald-600 focus:outline-none";
+
+function Field({ label, children }: { label: string; children: any }) {
+  return (
+    <label className="block text-xs text-emerald-100/60">
+      <span className="mb-1 block">{label}</span>
+      {children}
+    </label>
   );
 }
 
@@ -376,7 +458,38 @@ function Chip({ children }: { children: any }) {
   return <span className="rounded-full border border-emerald-800 bg-black/20 px-3 py-1">{children}</span>;
 }
 
+function makeLevels(spec: Spec): number[] {
+  const n = Math.max(2, Math.floor(spec.grids));
+  if (!(spec.lower > 0 && spec.upper > spec.lower)) return [];
+  if (spec.spacing === "arithmetic") return Array.from({ length: n + 1 }, (_, i) => spec.lower + ((spec.upper - spec.lower) * i) / n);
+  const r = Math.pow(spec.upper / spec.lower, 1 / n);
+  return Array.from({ length: n + 1 }, (_, i) => spec.lower * Math.pow(r, i));
+}
+
+function stepPct(spec: Spec): number {
+  const lv = makeLevels(spec);
+  return lv.length > 1 ? (lv[1] / lv[0] - 1) * 100 : NaN;
+}
+
+function round(v: number | null | undefined): number | string {
+  if (v == null || !Number.isFinite(v)) return "";
+  const d = v >= 1000 ? 1 : v >= 10 ? 3 : 6;
+  return Number(v.toFixed(d));
+}
+
 function fmt(v: any, d = 2) {
   const n = Number(v);
-  return Number.isFinite(n) ? n.toFixed(d) : "—";
+  if (!Number.isFinite(n)) return "—";
+  if (Math.abs(n) >= 1000 && d === 2) return n.toFixed(1);
+  return n.toFixed(d);
+}
+
+function tone(v: any): "good" | "bad" | "default" {
+  const n = Number(v);
+  return !Number.isFinite(n) || n === 0 ? "default" : n > 0 ? "good" : "bad";
+}
+
+function toneCls(v: any) {
+  const n = Number(v);
+  return !Number.isFinite(n) ? "" : n >= 0 ? "text-emerald-300" : "text-red-300";
 }

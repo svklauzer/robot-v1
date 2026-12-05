@@ -1,5 +1,5 @@
 """Сетка v2 — бэктест на свечах биржи (#grid-v2-2026-12-05). Owner-only, ничего не меняет."""
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Body, Depends, HTTPException
 
 from core.config import settings
 from core.security import require_owner_action
@@ -84,3 +84,62 @@ def grid_v2_robustness(select: str = "BTC/USDT,ETH/USDT", holdout: str = "SOL/US
         data[sym] = cs
     return grid_v2.robustness(data, select_symbols=sel, holdout_symbols=hold, mode=mode,
                               leverage=min(max(leverage, 1.0), 20.0), **_fees())
+
+
+# ── бумажные боты ───────────────────────────────────────────────────────────
+
+def _engine():
+    from services.grid_v2_engine import GridV2Engine
+
+    return GridV2Engine()
+
+
+@router.get("/state", dependencies=[Depends(require_owner_action)])
+def grid_v2_state():
+    return _engine().snapshot()
+
+
+@router.get("/preview", dependencies=[Depends(require_owner_action)])
+def grid_v2_preview(symbol: str = "BTC/USDT", mode: str = "neutral", leverage: float | None = None,
+                    investment: float | None = None):
+    """Авто-параметры по прошлым 7 суткам: диапазон, число сеток, шаг, стопы."""
+    try:
+        return _engine().preview(symbol, mode=mode, leverage=leverage, investment=investment)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@router.post("/bots", dependencies=[Depends(require_owner_action)])
+def grid_v2_create(payload: dict = Body(...)):
+    """Создать бота. Без `spec` — авто-параметры; со `spec` — ручные (lower, upper,
+    grids, mode, spacing, investment, leverage, stop_lower, stop_upper)."""
+    symbol = str(payload.get("symbol") or "")
+    if not symbol:
+        raise HTTPException(400, "symbol")
+    spec = payload.get("spec")
+    if isinstance(spec, dict):
+        spec = {**spec, "maker_fee": float(getattr(settings, "FUTURES_MAKER_FEE", 0.0002)),
+                "taker_fee": float(getattr(settings, "FUTURES_TAKER_FEE", 0.0005))}
+    try:
+        return _engine().create(symbol, spec=spec, mode=str(payload.get("mode") or "neutral"),
+                                leverage=payload.get("leverage"), investment=payload.get("investment"))
+    except (ValueError, TypeError) as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@router.post("/bots/{bot_id}/stop", dependencies=[Depends(require_owner_action)])
+def grid_v2_stop(bot_id: str):
+    try:
+        return _engine().stop(bot_id)
+    except ValueError as exc:
+        raise HTTPException(404, str(exc)) from exc
+
+
+@router.post("/auto", dependencies=[Depends(require_owner_action)])
+def grid_v2_auto(payload: dict = Body(...)):
+    return _engine().set_auto(bool(payload.get("enabled")))
+
+
+@router.post("/tick", dependencies=[Depends(require_owner_action)])
+def grid_v2_tick():
+    return _engine().tick()

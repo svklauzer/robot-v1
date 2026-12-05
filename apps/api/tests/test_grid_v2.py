@@ -152,3 +152,66 @@ def test_robustness_selects_on_first_half_and_checks_holdout():
                        fit_hours=24, run_hours=24)
     assert rep["configs"] == 27 and rep["best_on_first_half"] is not None
     assert "C" in rep["holdout"] and rep["holdout"]["C"]["grids_run"] > 0
+
+
+# ── бумажный движок ─────────────────────────────────────────────────────────
+
+class _FakeMkt:
+    def __init__(self, price, candles=None):
+        self.price, self.candles = price, candles or []
+
+    def snapshot(self, symbol):
+        return {"last": self.price}
+
+    def ohlcv_since(self, symbol, tf, since, limit):
+        return [c for c in self.candles if c[0] >= since][:limit]
+
+
+@pytest.fixture
+def engine(monkeypatch):
+    from services import grid_v2_engine as ge
+
+    ge.GridV2Engine._inst = None
+    monkeypatch.setattr(ge.GridV2Engine, "_load", lambda self: None)
+    monkeypatch.setattr(ge.GridV2Engine, "_save", lambda self: None)
+    e = ge.GridV2Engine(market=_FakeMkt(100.0))
+    yield e
+    ge.GridV2Engine._inst = None
+
+
+def test_engine_manual_bot_runs_on_1m_candles_and_stops_at_edge(engine):
+    import time
+
+    spec = dict(lower=90.0, upper=110.0, grids=4, mode="neutral", spacing="arithmetic",
+                investment=100.0, leverage=1.0, stop_lower=85.0, stop_upper=115.0,
+                maker_fee=0.0, taker_fee=0.0, slippage=0.0)
+    bot = engine.create("X/USDT", spec=spec)
+    t0 = bot["last_ts"]
+    old = int(time.time() * 1000) - 10 * 60_000
+    engine.bots[bot["id"]]["last_ts"] = old // 60_000 * 60_000
+    t0 = engine.bots[bot["id"]]["last_ts"]
+    engine.market.candles = [[t0, 100, 100, 94, 94, 1], [t0 + 60_000, 94, 101, 94, 101, 1],
+                             [t0 + 120_000, 101, 101, 80, 80, 1]]
+    out = engine.tick()
+    assert out["advanced"] == 3 and out["stopped"][0]["reason"] == "stop_lower"
+    snap = engine.snapshot()
+    assert snap["bots"] == [] and snap["totals"]["closed"] == 1
+    assert snap["history"][0]["summary"]["round_trips"] == 1
+
+
+def test_engine_rejects_second_bot_and_out_of_range_spec(engine):
+    spec = dict(lower=90.0, upper=110.0, grids=4)
+    engine.create("X/USDT", spec=spec)
+    with pytest.raises(ValueError):
+        engine.create("X/USDT", spec=spec)
+    with pytest.raises(ValueError):
+        engine.create("Y/USDT", spec=dict(lower=120.0, upper=130.0, grids=4))
+
+
+def test_engine_state_roundtrip():
+    from services import grid_v2_engine as ge
+
+    st = g.start(_spec(), 100.0)
+    g.run_bar(st, 100, 100, 94, 94)
+    back = ge.state_from_dict(ge.state_to_dict(st))
+    assert back.position() == pytest.approx(st.position()) and back.spec == st.spec

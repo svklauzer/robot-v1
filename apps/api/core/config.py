@@ -12,6 +12,7 @@ _MODE_CHOICES: dict[str, frozenset[str]] = {
     "MOMENTUM_GATE_MODE": frozenset({"off", "shadow", "enforce"}),
     "TP2_MARKET_CAP_MODE": frozenset({"off", "shadow", "enforce"}),
     "TREND_STOP_CAP_MODE": frozenset({"off", "shadow", "enforce"}),
+    "GRID_V2_MODE": frozenset({"neutral", "long", "short"}),
     "TARGET_GEOMETRY_GATE_MODE": frozenset({"off", "shadow", "enforce"}),
     "ML_MODE": frozenset({"off", "shadow", "advisory", "full_auto"}),
 }
@@ -2023,6 +2024,17 @@ class Settings(BaseSettings):
     # (рантайм-флаг в grid_store; GRID_ENABLED — лишь дефолт при старте).
     # =========================
     GRID_ENABLED: bool = False
+    # (#grid-v2-2026-12-05) Сетка v2 (OKX-подобная, ячейки купил→продал), бумага.
+    # Бэктест 05.12 (60 дн., BTC/ETH/SOL): альфа сетки с авто-параметрами ≈ 0
+    # во всех режимах, 27 наборов параметров не держат знак между половинами —
+    # капитал по умолчанию не выделяется; авто-режим включается рантайм-флагом.
+    GRID_V2_ENABLED: bool = True               # тик движка v2 (боты создаются вручную/авто)
+    GRID_V2_SYMBOLS: str = "BTC/USDT,ETH/USDT,SOL/USDT"
+    GRID_V2_MODE: str = "neutral"              # режим авто-ботов: neutral | long | short
+    GRID_V2_LEVERAGE: float = 1.0
+    GRID_V2_INVESTMENT_USDT: float = 50.0      # маржа одного бота
+    GRID_V2_RESTART_HOURS: float = 48.0        # авто-бот перецентрируется (как в бэктесте)
+    GRID_V2_COOLDOWN_HOURS: float = 4.0        # пауза после стопа за краем
     # (#kill-losers-2026-07-28) Стоп-кран поверх рантайм-флага. GRID_ENABLED —
     # только дефолт при первом старте; реальное состояние живёт в grid_store и
     # переключается из UI, поэтому правкой конфига сетку было не остановить.
