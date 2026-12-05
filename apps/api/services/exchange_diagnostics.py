@@ -20,6 +20,19 @@ from typing import Any
 from core.config import settings
 
 
+def _probe_many(hosts, **kw) -> list:
+    """(#ui-speed-2026-12-05) Хосты проверяются параллельно: последовательно
+    /system/exchange-diagnostics-all шёл 27 с (каждый недоступный хост ждёт
+    таймаут). Порядок результатов — как у hosts."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    hosts = list(hosts)
+    if not hosts:
+        return []
+    with ThreadPoolExecutor(max_workers=min(8, len(hosts))) as pool:
+        return list(pool.map(lambda h: _probe_host(h, **kw), hosts))
+
+
 def _probe_host(
     host: str, *, timeout: float, role: str = "exchange", path: str | None = None
 ) -> dict[str, Any]:
@@ -132,8 +145,8 @@ def diagnose(timeout: float | None = None) -> dict[str, Any]:
     # одновременно лёг и Kraken — если не резолвятся и они, проблема в egress/DNS
     # ДЦ, а не в бирже, и менять HTX_API_HOSTNAME бесполезно.
     control = ["futures.kraken.com", "api.telegram.org"]
-    results = [_probe_host(h, timeout=timeout, role="exchange") for h in hosts]
-    control_results = [_probe_host(h, timeout=timeout, role="control") for h in control]
+    results = _probe_many(hosts, timeout=timeout, role="exchange")
+    control_results = _probe_many(control, timeout=timeout, role="control")
 
     reachable = [r for r in results if (r.get("http") or {}).get("ok")]
     control_dns_ok = [r for r in control_results if (r.get("dns") or {}).get("ok")]
@@ -184,11 +197,8 @@ def diagnose_okx(timeout: float | None = None) -> dict[str, Any]:
     hosts = OKXClient._cb_hosts() or ["www.okx.com"]
 
     control = ["futures.kraken.com", "api.telegram.org"]
-    results = [
-        _probe_host(h, timeout=timeout, role="exchange", path="/api/v5/public/time")
-        for h in hosts
-    ]
-    control_results = [_probe_host(h, timeout=timeout, role="control") for h in control]
+    results = _probe_many(hosts, timeout=timeout, role="exchange", path="/api/v5/public/time")
+    control_results = _probe_many(control, timeout=timeout, role="control")
 
     reachable = [r for r in results if (r.get("http") or {}).get("ok")]
     control_dns_ok = [r for r in control_results if (r.get("dns") or {}).get("ok")]
@@ -232,8 +242,13 @@ def diagnose_all(timeout: float | None = None) -> dict[str, Any]:
     """(#okx-satellite-2026-09-02) Обе биржи одним вызовом — health/venues
     страницы показывают карточку HTX и карточку OKX независимо от того, какая
     сейчас активна (settings.active_exchange)."""
-    return {
-        "active_exchange": settings.active_exchange,
-        "htx": diagnose(timeout),
-        "okx": diagnose_okx(timeout),
-    }
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        htx = pool.submit(diagnose, timeout)
+        okx = pool.submit(diagnose_okx, timeout)
+        return {
+            "active_exchange": settings.active_exchange,
+            "htx": htx.result(),
+            "okx": okx.result(),
+        }

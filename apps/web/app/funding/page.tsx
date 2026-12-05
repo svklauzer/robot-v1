@@ -359,7 +359,7 @@ export default function FundingArbPage() {
           <div>
             <h2 className="flex items-center gap-2 text-xl font-semibold text-emerald-200">
               <TrendingUp size={18} />
-              Latest opportunities
+              Последние оценки возможностей
             </h2>
             <p className="mt-1 text-xs text-emerald-100/50">
               Candidate = положительный net yield после комиссий и basis

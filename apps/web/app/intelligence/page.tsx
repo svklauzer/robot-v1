@@ -156,6 +156,7 @@ export default function IntelligencePage() {
   const [events, setEvents] = useState<any[]>([]);
   const [loading, setLoading] = useState(false);
   const [scanStatusFilter, setScanStatusFilter] = useState("actionable");
+  const [openSym, setOpenSym] = useState<string | null>(null);
 
   const [analytics, setAnalytics] = useState<any>(null);
   const [funnel, setFunnel] = useState<any>(null);
@@ -268,7 +269,7 @@ export default function IntelligencePage() {
         <header className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
           <div>
             <h1 className="text-3xl font-bold text-emerald-300">
-              Market Intelligence
+              Решения робота
             </h1>
             <p className="text-sm text-emerald-100/70">
               Диагностика решений робота по монетам, сетапам, watch-сценариям и ExposureGuard
@@ -285,16 +286,16 @@ export default function IntelligencePage() {
         </header>
 
         <section className="grid grid-cols-2 gap-4 md:grid-cols-5">
-          <Card title="Symbols" value={stats.total} />
-          <Card title="Watch" value={stats.watch} />
-          <Card title="Hold" value={stats.hold} />
-          <Card title="Wait" value={stats.wait} />
-          <Card title="Candidates" value={stats.candidate} />
-          <Card title="Scan Published" value={stats.published} />
-          <Card title="Active Signals" value={stats.activeSignals} />
-          <Card title="TG Failed" value={analytics?.telegram_failed_signals ?? funnel?.signals?.telegram_failed ?? 0} />
-          <Card title="Blocked" value={stats.blocked} />
-          <Card title="Avg Conf" value={`${stats.avgConfidence}%`} />
+          <Card title="Символов" value={stats.total} />
+          <Card title="Наблюдение" value={stats.watch} />
+          <Card title="Ждут" value={stats.hold} />
+          <Card title="Пауза" value={stats.wait} />
+          <Card title="Кандидаты" value={stats.candidate} />
+          <Card title="Опубликовано сканом" value={stats.published} />
+          <Card title="Активные сигналы" value={stats.activeSignals} />
+          <Card title="Сбои Telegram" value={analytics?.telegram_failed_signals ?? funnel?.signals?.telegram_failed ?? 0} />
+          <Card title="Заблокировано" value={stats.blocked} />
+          <Card title="Ср. уверенность" value={`${stats.avgConfidence}%`} />
         </section>
 
         {funnel && <FunnelPanel funnel={funnel} />}
@@ -303,7 +304,7 @@ export default function IntelligencePage() {
           <div className="mb-4 flex flex-col gap-2 md:flex-row md:items-center md:justify-between">
             <div>
               <h2 className="text-xl font-semibold text-emerald-200">
-                Scan Results
+                Скан по монетам
               </h2>
               <p className="text-xs text-emerald-100/50">
                 Текущая картина по каждой монете
@@ -339,15 +340,30 @@ export default function IntelligencePage() {
             </div>
           </div>
 
-          <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
-            {filteredResults.map((r: any) => (
-              <ScanCard key={r.symbol} item={r} />
-            ))}
-
+          {/* (#ui-sync-2026-12-05) Таблица вместо 15 больших карточек; клик —
+              полная карточка монеты. */}
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[860px] text-left text-sm">
+              <thead className="text-xs uppercase text-emerald-100/40">
+                <tr className="border-b border-emerald-950">
+                  <th className="py-2 pr-3">Символ</th>
+                  <th className="pr-3">Статус</th>
+                  <th className="pr-3">Действие</th>
+                  <th className="pr-3">Режим</th>
+                  <th className="pr-3 text-right">Уверенность</th>
+                  <th className="pr-3 text-right">Сетап</th>
+                  <th>Причина</th>
+                </tr>
+              </thead>
+              <tbody>
+                {filteredResults.map((r: any) => (
+                  <ScanRow key={r.symbol} item={r} open={openSym === r.symbol}
+                           onToggle={() => setOpenSym(openSym === r.symbol ? null : r.symbol)} />
+                ))}
+              </tbody>
+            </table>
             {filteredResults.length === 0 && (
-              <div className="rounded-2xl border border-emerald-950 bg-black/20 p-6 text-center text-emerald-100/50 xl:col-span-2">
-                Данных по выбранному фильтру нет
-              </div>
+              <div className="p-6 text-center text-emerald-100/50">Данных по выбранному фильтру нет</div>
             )}
           </div>
         </section>
@@ -356,7 +372,7 @@ export default function IntelligencePage() {
           <div className="mb-4 flex flex-col gap-2 md:flex-row md:items-center md:justify-between">
             <div>
               <h2 className="text-xl font-semibold text-emerald-200">
-                Decision Events
+                События решений
               </h2>
               <p className="text-xs text-emerald-100/50">
                 Сгруппированные важные решения робота
@@ -398,7 +414,7 @@ function FunnelPanel({ funnel }: { funnel: any }) {
       <div className="mb-4 flex flex-col gap-2 md:flex-row md:items-center md:justify-between">
         <div>
           <h2 className="text-xl font-semibold text-amber-200">
-            Candidate → Published/Open Funnel
+            Воронка: кандидат → публикация
           </h2>
           <p className="text-xs text-amber-100/60">
             Почему кандидаты не доходят до published/open: readonly scan, bot status, production gates, Telegram delivery.
@@ -416,7 +432,7 @@ function FunnelPanel({ funnel }: { funnel: any }) {
       <div className="grid gap-4 lg:grid-cols-3">
         <div className="rounded-xl border border-amber-800/50 bg-black/20 p-4 lg:col-span-2">
           <div className="mb-2 text-xs font-semibold uppercase tracking-wide text-amber-200/80">
-            Diagnosis
+            Диагноз
           </div>
           <ul className="space-y-2 text-sm text-amber-50/80">
             {reasons.map((reason: string, idx: number) => (
@@ -429,7 +445,7 @@ function FunnelPanel({ funnel }: { funnel: any }) {
 
         <div className="rounded-xl border border-amber-800/50 bg-black/20 p-4">
           <div className="mb-2 text-xs font-semibold uppercase tracking-wide text-amber-200/80">
-            Next actions
+            Что делать
           </div>
           <ul className="space-y-2 text-sm text-amber-50/80">
             {actions.map((action: string, idx: number) => (
@@ -451,6 +467,28 @@ function FunnelPanel({ funnel }: { funnel: any }) {
         </div>
       )}
     </section>
+  );
+}
+
+function ScanRow({ item, open, onToggle }: { item: any; open: boolean; onToggle: () => void }) {
+  const setupScore = item.setup_quality?.final_score ?? item.setup_score;
+  return (
+    <>
+      <tr onClick={onToggle} className={"cursor-pointer border-b border-emerald-950/60 hover:bg-emerald-950/30 " + (open ? "bg-emerald-950/40" : "")}>
+        <td className="py-2 pr-3 font-semibold text-emerald-100">{item.symbol}</td>
+        <td className="pr-3"><StatusBadge status={item.status} /></td>
+        <td className={"pr-3 " + (item.action === "long" ? "text-emerald-300" : item.action === "short" ? "text-red-300" : "text-emerald-100/60")}>{item.action || "—"}</td>
+        <td className="pr-3 text-xs text-emerald-100/70">{item.regime || "—"}</td>
+        <td className="pr-3 text-right tabular-nums">{item.effective_confidence ?? item.confidence_hint ?? "—"}</td>
+        <td className="pr-3 text-right tabular-nums">{setupScore ?? "—"}</td>
+        <td className="text-xs text-emerald-100/60">{item.reason || item.decision || ""}</td>
+      </tr>
+      {open && (
+        <tr>
+          <td colSpan={7} className="py-3"><ScanCard item={item} /></td>
+        </tr>
+      )}
+    </>
   );
 }
 

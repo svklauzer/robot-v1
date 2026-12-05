@@ -8,6 +8,7 @@ from models.bot import Bot
 from models.signal import Signal
 from services.exposure_guard import ExposureGuard
 from services.phantom_fill import phantom_adjustment, summarize as summarize_phantom
+from services.ttl_cache import ttl_cache
 from services.validation_gates import ValidationGateService
 from services.outcome_diagnostics import OutcomeDiagnosticsService
 from services.symbol_performance_summary import SymbolPerformanceSummaryService
@@ -199,6 +200,11 @@ def analytics_reason_breakdown(limit: int = 500):
 
 @router.get("/outcome-root-cause", dependencies=[Depends(require_owner_action)])
 def analytics_outcome_root_cause(reason: str = "failed_setup_exit", limit: int = 500):
+    return _outcome_root_cause_cached(reason, int(limit))
+
+
+@ttl_cache(120.0)
+def _outcome_root_cause_cached(reason: str, limit: int):
     db = SessionLocal()
     try:
         return OutcomeDiagnosticsService().root_cause(db, reason=reason, limit=limit)
@@ -1057,6 +1063,11 @@ def analytics_grade_c_audit(date_from: str | None = None):
 
 @router.get("/daily-quality-report", dependencies=[Depends(require_owner_action)])
 def analytics_daily_quality_report(hours: int = 24):
+    return _daily_quality_cached(int(hours))
+
+
+@ttl_cache(60.0)
+def _daily_quality_cached(hours: int):
     db = SessionLocal()
     try:
         return DailyQualityReportService(hours=hours).build(

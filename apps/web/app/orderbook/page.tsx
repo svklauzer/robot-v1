@@ -76,7 +76,7 @@ export default function OrderbookPage() {
         <div>
           <h1 className="flex items-center gap-3 text-3xl font-bold text-emerald-300">
             <BookOpen />
-            Order Book &amp; ML
+            Стакан
           </h1>
           <p className="mt-2 text-emerald-100/60">
             Живой стакан{feedExchange ? ` ${feedExchange}` : ""} (WS): спред, OBI, стенки, CVD —

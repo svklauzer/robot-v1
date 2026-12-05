@@ -33,3 +33,17 @@ def test_shadow_report_exposes_cohort_and_judges_current_version(tmp_path):
     assert rep["cohort"]["current_n"] == 12 and rep["cohort"]["legacy_n"] == 18
     assert rep["scored_closed"] == 12
 
+
+
+def test_ttl_cache_reuses_result_and_reports_age():
+    from services.ttl_cache import ttl_cache
+
+    calls = []
+
+    @ttl_cache(60.0)
+    def heavy(x):
+        calls.append(x)
+        return {"x": x}
+
+    a, b, c = heavy(1), heavy(1), heavy(2)
+    assert calls == [1, 2] and a["x"] == b["x"] == 1 and "cache_age_sec" in b

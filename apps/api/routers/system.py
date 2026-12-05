@@ -292,6 +292,12 @@ def system_egress_history(hours: float = 24.0):
 
 @router.get("/readiness", dependencies=[Depends(require_owner_action)])
 def system_readiness():
+    from services.ttl_cache import ttl_cache  # noqa: F401 — см. _readiness_cached
+
+    return _readiness_cached()
+
+
+def _readiness_uncached():
     db = SessionLocal()
     try:
         analytics = _analytics_summary_data()
@@ -401,3 +407,11 @@ async def test_telegram_vip():
         "🧪 VIP channel test: система Finmt работает.",
     )
     return {"status": "sent"}
+
+
+from services.ttl_cache import ttl_cache as _ttl  # noqa: E402
+
+
+@_ttl(30.0)
+def _readiness_cached():
+    return _readiness_uncached()

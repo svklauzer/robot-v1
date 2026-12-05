@@ -96,7 +96,7 @@ export default function DashboardPage() {
     <AppShell>
       <header className="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
         <div>
-          <h1 className="text-3xl font-bold text-emerald-300">Finmt Owner Dashboard</h1>
+          <h1 className="text-3xl font-bold text-emerald-300">Finmt — панель владельца</h1>
           <p className="mt-2 text-sm text-emerald-100/70">
             Сводка по роботу, прибыли, подпискам и readiness. Детальные операции вынесены в профильные разделы.
           </p>
@@ -132,7 +132,7 @@ export default function DashboardPage() {
           <span className="text-xs text-emerald-100/40">движки на раздельных карманах — статистики не смешиваются</span>
         </div>
         <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
-          <BookCard title="Trend" href="/signals" pnl={trendPnl} sub={`${analytics?.total_signals ?? 0} сигналов · WR ${analytics?.winrate_honest ?? analytics?.winrate ?? 0}%`} />
+          <BookCard title="Тренд" href="/signals" pnl={trendPnl} sub={`${analytics?.total_signals ?? 0} сигналов · WR ${analytics?.winrate_honest ?? analytics?.winrate ?? 0}%`} />
           {/* (#grid-neutral-churn-2026-07-28) Сетка снова работает: причина
               −5.74 была в холостом обороте (neutral-корзина переворачивалась
               при любом направленном регайме), а не в проигранных сделках. */}
@@ -153,9 +153,9 @@ export default function DashboardPage() {
       </section>
 
       <section className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-4">
-        <StatCard title="Bot" value={bot?.status || "-"} subtitle={bot?.mode || "-"} icon={<Bot size={18} />} good={bot?.status === "running"} warn={bot?.status !== "running"} />
+        <StatCard title="Робот" value={bot?.status || "-"} subtitle={bot?.mode || "-"} icon={<Bot size={18} />} good={bot?.status === "running"} warn={bot?.status !== "running"} />
         <StatCard
-          title="Net PnL (честный)"
+          title="Чистый итог (честный)"
           value={`${fmt(trendPnl, 2)} USDT`}
           subtitle={
             (analytics?.phantom_fill_count ?? 0) > 0
@@ -167,7 +167,7 @@ export default function DashboardPage() {
           danger={trendPnl < 0}
         />
         <StatCard
-          title="Readiness"
+          title="Готовность"
           value={readinessStatus.toUpperCase()}
           subtitle={`${blockers.length} blockers · ${warnings.length} warnings`}
           icon={<ShieldCheck size={18} />}
@@ -177,7 +177,7 @@ export default function DashboardPage() {
         />
         {/* Цвет здесь несёт смысл «хорошо/плохо». `good` стояло константой,
             то есть карточка была зелёной при любой сумме, включая ноль. */}
-        <StatCard title="Payments" value={readiness?.payments?.cash_collected ?? 0} subtitle={`paid ${readiness?.payments?.paid ?? 0}, pending ${readiness?.payments?.pending ?? 0}`} icon={<CreditCard size={18} />} />
+        <StatCard title="Платежи" value={readiness?.payments?.cash_collected ?? 0} subtitle={`paid ${readiness?.payments?.paid ?? 0}, pending ${readiness?.payments?.pending ?? 0}`} icon={<CreditCard size={18} />} />
       </section>
 
       {/* Signals и Winrate отсюда убраны: те же два числа стоят двумя рядами
@@ -185,7 +185,7 @@ export default function DashboardPage() {
           каждый вызов /analytics/summary и не показывалась нигде — а это
           единственное число, отвечающее «может ли робот вообще открыть». */}
       <section className="grid grid-cols-2 gap-4 md:grid-cols-3 lg:grid-cols-5">
-        <MiniCard title="Active" value={analytics?.active_signals ?? 0} link="/positions" />
+        <MiniCard title="Активные" value={analytics?.active_signals ?? 0} link="/positions" />
         <MiniCard
           title="Свободная маржа"
           value={`${fmt(analytics?.exposure?.free_margin, 0)} USDT`}
@@ -198,8 +198,8 @@ export default function DashboardPage() {
           sub={tgDelivered ? `${tgSent} из ${tgDelivered} за 24ч` : "доставок за 24ч не было"}
           link="/health"
         />
-        <MiniCard title="Depth feed" value={orderbook?.enabled ? (orderbook?.stats?.freshest_age_sec != null ? `LIVE ${Number(orderbook.stats.freshest_age_sec).toFixed(1)}s` : "—") : "OFF"} link="/orderbook" />
-        <MiniCard title="ML data" value={`${mlStats?.count ?? 0}/${mlStats?.target_for_training ?? 200}`} link="/orderbook" />
+        <MiniCard title="Стакан" value={orderbook?.enabled ? (orderbook?.stats?.freshest_age_sec != null ? `LIVE ${Number(orderbook.stats.freshest_age_sec).toFixed(1)}s` : "—") : "OFF"} link="/orderbook" />
+        <MiniCard title="Данные ML" value={`${mlStats?.count ?? 0}/${mlStats?.target_for_training ?? 200}`} link="/ml" />
       </section>
 
       {/* Перечисление блокеров жило здесь и на /health одновременно — один и
@@ -213,7 +213,7 @@ export default function DashboardPage() {
           <div className="mb-4 flex items-center justify-between gap-3">
             <div className="flex items-center gap-2">
               <TrendingUp size={18} className="text-emerald-300" />
-              <h2 className="text-xl font-semibold text-emerald-200">Daily Quality Report</h2>
+              <h2 className="text-xl font-semibold text-emerald-200">Качество за сутки</h2>
               <span className={`rounded-lg px-2 py-1 text-xs font-semibold ${dailyQuality.status === "ok" ? "bg-emerald-700 text-white" : "bg-yellow-600 text-black"}`}>
                 {dailyQuality.status}
               </span>
@@ -280,9 +280,9 @@ export default function DashboardPage() {
       <section className="grid grid-cols-1 gap-4 md:grid-cols-3">
         {/* Панель readiness убрана из /analytics 05.09 — по тому же правилу
             «техническое на /health». Подпись обещала её ещё сутки. */}
-        <QuickLink href="/analytics" title="Profit analytics" text="PnL, качество сигналов и разбор по причинам выхода." />
-        <QuickLink href="/payments" title="Payments" text="Создание checkout и подтверждение оплат VIP." />
-        <QuickLink href="/health" title="System health" text="API, loops, market, Telegram delivery и production blockers." />
+        <QuickLink href="/analytics" title="Аналитика прибыли" text="PnL, качество сигналов и разбор по причинам выхода." />
+        <QuickLink href="/payments" title="Платежи" text="Создание checkout и подтверждение оплат VIP." />
+        <QuickLink href="/health" title="Здоровье системы" text="API, loops, market, Telegram delivery и production blockers." />
       </section>
     </AppShell>
   );

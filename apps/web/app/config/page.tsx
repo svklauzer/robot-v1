@@ -184,19 +184,28 @@ export default function ConfigPage() {
             <span className="text-xs text-neutral-500">показано: {shown}</span>
           </div>
 
-          <div className="space-y-6">
+          {/* (#ui-sync-2026-12-05) Группы свёрнуты: 245+ строк давали страницу
+              ~34 000 px. При поиске группы с совпадениями раскрываются. */}
+          <div className="space-y-3">
             {groups.map((g) => (
-              <section key={g.name} className="rounded-xl border border-neutral-800 overflow-hidden">
-                <header className="px-4 py-2 bg-neutral-900/70 text-sm font-medium text-neutral-200">
-                  {g.name}
-                  <span className="text-neutral-500 font-normal"> · {g.items.length}</span>
-                </header>
+              <details
+                key={g.name + (query.trim() ? ":q" : "")}
+                open={!!query.trim()}
+                className="group rounded-xl border border-neutral-800 overflow-hidden"
+              >
+                <summary className="flex cursor-pointer list-none items-center justify-between px-4 py-2 bg-neutral-900/70 text-sm font-medium text-neutral-200 hover:bg-neutral-900">
+                  <span>
+                    {g.name}
+                    <span className="text-neutral-500 font-normal"> · {g.items.length}</span>
+                  </span>
+                  <span className="text-xs text-neutral-500 group-open:rotate-90 transition-transform">▸</span>
+                </summary>
                 <div className="divide-y divide-neutral-900">
                   {g.items.map((r) => (
                     <ConfigRow key={r.name} row={r} />
                   ))}
                 </div>
-              </section>
+              </details>
             ))}
           </div>
         </>
