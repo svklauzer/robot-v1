@@ -222,11 +222,13 @@ def db():
 
     from core.db import Base
     from models.bot import Bot
+    from models.intelligence_event import IntelligenceEvent
     from models.signal import Signal
     from models.user import User
 
     engine = create_engine("sqlite:///:memory:")
-    Base.metadata.create_all(bind=engine, tables=[User.__table__, Bot.__table__, Signal.__table__])
+    Base.metadata.create_all(bind=engine, tables=[User.__table__, Bot.__table__, Signal.__table__,
+                                                  IntelligenceEvent.__table__])
     session = sessionmaker(bind=engine)()
     user = User(email="o@e.com", password_hash="h")
     session.add(user); session.flush()
@@ -477,3 +479,24 @@ def test_signal_direction_reports_same_bar_bias_and_sides(db, monkeypatch):
     assert t["box_1r_same_bar_both"] == 0.5
     assert t["box_1r_up_first_by_side"]["long"]["up_first"] == 1.0
     assert t["box_1r_up_first_by_side"]["short"]["up_first"] == 0.0
+
+
+def test_blocked_outcomes_counts_what_the_blocked_short_would_have_done(db):
+    from datetime import datetime, timedelta, timezone
+    from models.intelligence_event import IntelligenceEvent
+
+    ts = datetime.now(timezone.utc) - timedelta(hours=3)
+    db.add(IntelligenceEvent(symbol="X/USDT", status="rejected", decision="target_below_stop",
+                             action="short", created_at=ts,
+                             payload_json={"entry": 100.0, "stop": 101.5, "tp1": 98.8}))
+    db.add(IntelligenceEvent(symbol="X/USDT", status="blocked", decision="target_below_stop",
+                             action="short", created_at=ts + timedelta(minutes=5)))   # повтор
+    db.flush()
+    t0 = (int(ts.timestamp() * 1000) // mp.BAR_MS + 1) * mp.BAR_MS
+    candles = [[t0, 100.0, 100.3, 99.5, 99.6, 1], [t0 + mp.BAR_MS, 99.6, 99.7, 98.5, 98.6, 1]]
+    out = mp.blocked_outcomes(db, hours=6, market=_Mkt(candles))
+    assert out["events_deduped"] == 1
+    cell = next(iter(out["by_decision"]["target_below_stop"]["short"].values()))
+    assert cell["n"] == 1 and cell["box_up_first"] == 1.0          # шорт прошёл −1.2% раньше +1.2%
+    geo = next(iter(out["target_below_stop_tp1_before_stop"].values()))
+    assert geo["tp1_first"] == 1.0

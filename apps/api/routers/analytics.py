@@ -339,6 +339,20 @@ def analytics_stop_width_market(engine: str = "trend"):
         db.close()
 
 
+@router.get("/blocked-outcomes", dependencies=[Depends(require_owner_action)])
+def analytics_blocked_outcomes(hours: float = 48.0, box_pct: float = 1.2, horizon_h: float = 24.0):
+    """(#blocked-outcomes-2026-12-05) Что стало бы с кандидатами, которых отсекли
+    гейты: по рынку от события, ±box_pct, по отказам × сторонам × 6 ч. Ничего не меняет."""
+    from services.market_path import blocked_outcomes
+
+    db = SessionLocal()
+    try:
+        return blocked_outcomes(db, hours=min(max(hours, 1.0), 120.0), box_pct=max(box_pct, 0.1),
+                                horizon_h=min(max(horizon_h, 1.0), 48.0))
+    finally:
+        db.close()
+
+
 @router.get("/signal-entry", dependencies=[Depends(require_owner_action)])
 def analytics_signal_entry():
     """(#signal-path-2026-12-05) Исполненные и неисполненные сигналы — ход цены

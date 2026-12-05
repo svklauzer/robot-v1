@@ -873,3 +873,141 @@ def signal_entry_report(db) -> dict:
         out.setdefault(eng, {})[fill] = {"all": stats(rows), "first_half": stats(rows[:h]),
                                          "second_half": stats(rows[h:])}
     return out
+
+
+# ── что стало с отсечёнными кандидатами (#blocked-outcomes-2026-12-05) ──────
+
+def _first_touch_pct(candles: list, i0: int, *, side: str, box_pct: float, horizon_bars: int):
+    """Вход по открытию свечи i0; что раньше: +box% по сделке или −box%.
+
+    Возвращает (исход, mfe%, mae%); в одной свече — «down» (консервативно)."""
+    if i0 >= len(candles):
+        return None
+    entry = float(candles[i0][1])
+    if entry <= 0:
+        return None
+    is_long = side == "long"
+    mfe = mae = 0.0
+    outcome = "none"
+    for c in candles[i0:i0 + horizon_bars]:
+        hi, lo = float(c[2]), float(c[3])
+        up = (hi - entry) / entry * 100 if is_long else (entry - lo) / entry * 100
+        dn = (lo - entry) / entry * 100 if is_long else (entry - hi) / entry * 100
+        mfe, mae = max(mfe, up), min(mae, dn)
+        if outcome == "none":
+            if dn <= -box_pct:
+                outcome = "down"
+            elif up >= box_pct:
+                outcome = "up"
+    return outcome, mfe, mae
+
+
+def blocked_outcomes(db, *, hours: float = 48.0, box_pct: float = 1.2,
+                     horizon_h: float = 24.0, market=None) -> dict:
+    """Отсечённые гейтами кандидаты за последние `hours` часов — что было бы.
+
+    Вход по рынку на открытии 5m-свечи после события; исход — что раньше,
+    ±box_pct по направлению сделки (без наших стопов и целей), плюс медианы
+    MFE/MAE за горизонт. Повторы (символ × сторона × отказ × 15 минут)
+    схлопываются. Для target_below_stop дополнительно — дошла ли цена до TP1
+    раньше стопа на ценах самого плана. Ничего не меняет.
+    """
+    from models.intelligence_event import IntelligenceEvent
+
+    since = datetime.now(timezone.utc) - timedelta(hours=float(hours))
+    rows = (db.query(IntelligenceEvent)
+            .filter(IntelligenceEvent.created_at >= since,
+                    IntelligenceEvent.status.in_(("blocked", "rejected")),
+                    IntelligenceEvent.action.in_(("long", "short")))
+            .order_by(IntelligenceEvent.created_at.asc()).all())
+    seen, events = set(), []
+    for e in rows:
+        ts = e.created_at
+        if ts is None:
+            continue
+        if ts.tzinfo is None:
+            ts = ts.replace(tzinfo=timezone.utc)
+        key = (e.symbol, e.action, e.decision, int(ts.timestamp()) // 900)
+        if key in seen:
+            continue
+        seen.add(key)
+        events.append((e, ts))
+    if market is None:
+        from services.market_data import MarketDataService
+
+        market = MarketDataService()
+    horizon_bars = int(float(horizon_h) * 12)
+    now_ms = int(time.time() * 1000)
+    candles_by_sym: dict[str, list] = {}
+    for sym in sorted({e.symbol for e, _ in events}):
+        t0 = min(int(ts.timestamp() * 1000) for e, ts in events if e.symbol == sym)
+        since_ms = (t0 // BAR_MS) * BAR_MS
+        out: list = []
+        guard = 0
+        while since_ms < now_ms and guard < 40:
+            guard += 1
+            try:
+                batch = market.ohlcv_since(sym, TIMEFRAME, since_ms, _FETCH_LIMIT) or []
+            except Exception:  # noqa: BLE001
+                break
+            batch = [c for c in batch if int(c[0]) >= since_ms]
+            if not batch:
+                break
+            out.extend(batch)
+            since_ms = int(batch[-1][0]) + BAR_MS
+        candles_by_sym[sym] = out
+    groups: dict[tuple, list] = {}
+    geo: dict[str, list] = {}
+    for e, ts in events:
+        cs = candles_by_sym.get(e.symbol) or []
+        start = (int(ts.timestamp() * 1000) // BAR_MS + 1) * BAR_MS
+        i0 = next((i for i, c in enumerate(cs) if int(c[0]) >= start), None)
+        if i0 is None:
+            continue
+        res = _first_touch_pct(cs, i0, side=e.action, box_pct=float(box_pct), horizon_bars=horizon_bars)
+        if res is None:
+            continue
+        bucket = ts.strftime("%m-%d %H:00")[:-5] + f"{(ts.hour // 6) * 6:02d}h"
+        groups.setdefault((e.decision or "?", e.action, bucket), []).append(res)
+        p = e.payload_json if isinstance(e.payload_json, dict) else {}
+        if e.decision == "target_below_stop" and p.get("entry") and p.get("stop") and p.get("tp1"):
+            entry, stop, tp1 = float(p["entry"]), float(p["stop"]), float(p["tp1"])
+            s_pct = abs(entry - stop) / entry * 100
+            t_pct = abs(tp1 - entry) / entry * 100
+            r = _first_touch_pct(cs, i0, side=e.action, box_pct=1e9, horizon_bars=horizon_bars)
+            if r:
+                # TP1 раньше стопа: MFE дошёл до цели до того, как MAE дошёл до стопа
+                t = _first_touch_asym(cs, i0, side=e.action, up_pct=t_pct, down_pct=s_pct,
+                                      horizon_bars=horizon_bars)
+                geo.setdefault(bucket, []).append(t)
+
+    def med(v):
+        v = sorted(v)
+        return round(v[len(v) // 2], 3) if v else None
+
+    out = {"hours": hours, "box_pct": box_pct, "horizon_h": horizon_h,
+           "events_deduped": len(events), "by_decision": {}}
+    for (dec, side, bucket), rs in sorted(groups.items()):
+        n = len(rs)
+        out["by_decision"].setdefault(dec, {}).setdefault(side, {})[bucket] = {
+            "n": n, "box_up_first": round(sum(1 for r in rs if r[0] == "up") / n, 3),
+            "box_down_first": round(sum(1 for r in rs if r[0] == "down") / n, 3),
+            "median_mfe_pct": med([r[1] for r in rs]), "median_mae_pct": med([r[2] for r in rs])}
+    out["target_below_stop_tp1_before_stop"] = {
+        b: {"n": len(v), "tp1_first": round(v.count("up") / len(v), 3),
+            "stop_first": round(v.count("down") / len(v), 3)} for b, v in sorted(geo.items()) if v}
+    return out
+
+
+def _first_touch_asym(candles, i0, *, side, up_pct, down_pct, horizon_bars):
+    entry = float(candles[i0][1])
+    is_long = side == "long"
+    for c in candles[i0:i0 + horizon_bars]:
+        hi, lo = float(c[2]), float(c[3])
+        up = (hi - entry) / entry * 100 if is_long else (entry - lo) / entry * 100
+        dn = (lo - entry) / entry * 100 if is_long else (entry - hi) / entry * 100
+        if dn <= -down_pct:
+            return "down"
+        if up >= up_pct:
+            return "up"
+    return "none"
