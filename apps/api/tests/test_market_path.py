@@ -308,3 +308,21 @@ def test_stop_width_report_on_db(db, monkeypatch):
     assert cap["n"] == 4 and cap["ev_r"] > 3.0
     # стоп 0.5 × исходного (1%) — откат на −1% его касается → −1R
     assert rep["by_k"]["0.5"]["ev_r"] < -0.9
+
+
+def test_stop_width_report_compares_model_with_journal(db, monkeypatch):
+    monkeypatch.setattr(settings, "ML_TRAIN_WINDOW_DAYS", 65.0, raising=False)
+    monkeypatch.setattr(settings, "POST_TP1_LOCK_FRAC", 1.0, raising=False)
+    monkeypatch.setattr(settings, "TP1_PARTIAL_ENABLED", False, raising=False)
+    for _ in range(2):
+        s = _closed(db)
+        s.tp_json = {"tp1": 101.2, "tp2": 104.0}
+        s.net_pnl_stop, s.closed_net_pnl = -10.0, -10.0   # журнал: стоп, −1R
+        s.plan_json = {**s.plan_json, "tp1_partial": {"net_pnl": 3.0}, "market_path": {
+            "v": mp.PATH_VERSION, "complete": True, "entry": 100.0, "initial_stop": 98.0,
+            "bars": [[0.1, -1.0, -1.0]]}}
+    db.flush()
+    mva = mp.stop_width_report(db, engine="trend")["model_vs_actual"]
+    assert mva["actual_journal"]["ev_r"] == pytest.approx(-0.7)   # −10 + 3 частичной
+    assert mva["model_same_trades"]["ev_r"] < -0.99
+    assert mva["by_close_reason"]["stop_loss"]["n"] == 2

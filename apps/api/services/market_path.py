@@ -358,7 +358,7 @@ def stop_width_report(db, *, engine: str = "trend") -> dict:
 
     window = float(getattr(settings, "ML_TRAIN_WINDOW_DAYS", 65.0))
     cutoff = datetime.now(timezone.utc) - timedelta(days=window)
-    rows = []
+    rows, actual, reasons = [], [], []
     for s in (db.query(Signal).filter(Signal.status == "closed", Signal.closed_at >= cutoff)
               .order_by(Signal.closed_at.asc()).all()):
         plan = s.plan_json if isinstance(s.plan_json, dict) else {}
@@ -368,6 +368,8 @@ def stop_width_report(db, *, engine: str = "trend") -> dict:
         geo = _trade_geometry(s)
         if geo:
             rows.append((geo, mp.get("bars") or []))
+            actual.append(_actual_r(s, plan))
+            reasons.append(str(s.closed_reason or "unknown"))
     frac = min(max(float(getattr(settings, "POST_TP1_LOCK_FRAC", 0.0) or 0.0), 0.0), 1.0)
     share = (float(getattr(settings, "TP1_PARTIAL_CLOSE_SHARE", 0.5))
              if bool(getattr(settings, "TP1_PARTIAL_ENABLED", False)) else 0.0)
@@ -401,4 +403,42 @@ def stop_width_report(db, *, engine: str = "trend") -> dict:
         "only_tp1_below_stop": summary([capped[i] for i in bad]),
         "same_trades_actual_stop": summary([base[i] for i in bad]),
     }
+    # (#model-vs-actual-2026-12-05) сверка модели с журналом на тех же сделках:
+    # если реальные выходы стабильно лучше модели — гейт по ходу цены
+    # недооценивает сопровождение; если совпадают — модели можно верить.
+    idx = [i for i, a in enumerate(actual) if a is not None]
+    out["model_vs_actual"] = {
+        "model_same_trades": summary([base[i] for i in idx]),
+        "actual_journal": summary([actual[i] for i in idx]),
+        "actual_minus_model": summary([actual[i] - base[i] for i in idx]),
+        "by_close_reason": _by_reason(rows_reason=[reasons[i] for i in idx],
+                                      act=[actual[i] for i in idx],
+                                      mod=[base[i] for i in idx]),
+    }
     return out
+
+
+def _actual_r(signal, plan: dict) -> float | None:
+    """Факт в R: (closed_net_pnl + tp1_partial.net_pnl) / |net_pnl_stop|."""
+    try:
+        risk = abs(float(signal.net_pnl_stop or 0.0))
+        net = float(signal.closed_net_pnl) if signal.closed_net_pnl is not None else None
+    except (TypeError, ValueError):
+        return None
+    if risk <= 0 or net is None:
+        return None
+    part = plan.get("tp1_partial") if isinstance(plan.get("tp1_partial"), dict) else {}
+    try:
+        net += float(part.get("net_pnl") or 0.0)
+    except (TypeError, ValueError):
+        pass
+    return net / risk
+
+
+def _by_reason(*, rows_reason: list, act: list, mod: list) -> dict:
+    groups: dict[str, list[int]] = {}
+    for i, rsn in enumerate(rows_reason):
+        groups.setdefault(rsn, []).append(i)
+    m = lambda v: round(sum(v) / len(v), 4) if v else None  # noqa: E731
+    return {k: {"n": len(v), "actual_r": m([act[i] for i in v]), "model_r": m([mod[i] for i in v])}
+            for k, v in sorted(groups.items(), key=lambda kv: -len(kv[1]))}
