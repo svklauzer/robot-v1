@@ -55,6 +55,12 @@ def _load(symbol: str, tf: str) -> list:
     return data
 
 
+def forget(symbol: str, tf: str) -> None:
+    """Выгрузить из памяти (файл на диске остаётся) — для длинных историй."""
+    with _LOCK:
+        _MEM.pop((symbol, tf), None)
+
+
 def _save(symbol: str, tf: str, data: list) -> None:
     _MEM[(symbol, tf)] = data
     try:

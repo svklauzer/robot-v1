@@ -406,6 +406,18 @@ def analytics_geometry_vol(days: float = 45.0, horizon_h: float = 24.0):
         db.close()
 
 
+@router.get("/vol-trend-test", dependencies=[Depends(require_owner_action)])
+def analytics_vol_trend_test(days: float = 1300.0, refresh: bool = False):
+    """(#vol-trend-test-2026-12-05) Продолжение тренда после всплеска
+    волатильности на многолетних часовиках: заранее заданное правило, контроль
+    при обычной волатильности, половины/годы/символы/эпизоды, соседние
+    параметры для устойчивости. Считается в фоне; повторяй запрос, пока
+    status=computing. Ничего не включает."""
+    from services import vol_trend_test
+
+    return vol_trend_test.start_or_get(days=min(max(days, 120.0), 2000.0), refresh=refresh)
+
+
 @router.get("/signal-entry", dependencies=[Depends(require_owner_action)])
 def analytics_signal_entry():
     """(#signal-path-2026-12-05) Исполненные и неисполненные сигналы — ход цены
