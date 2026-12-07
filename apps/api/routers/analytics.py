@@ -444,6 +444,18 @@ def analytics_engine_diagnosis(engine: str = "scalp"):
         db.close()
 
 
+@router.get("/htf-trend-test", dependencies=[Depends(require_owner_action)])
+def analytics_htf_trend_test(days: float = 3000.0, refresh: bool = False):
+    """(#htf-trend-test-2026-12-07) Тренд на старших таймфреймах: пробой
+    канала Дончиана (1d) и пересечение EMA (4h) — правило задано заранее,
+    стоп 2 ATR, выход по каналу/пересечению или трейл 3 ATR, издержки и funding;
+    контроль — случайный вход той же стороны. В фоне; повторяй до status=done.
+    Ничего не включает."""
+    from services import htf_trend_test
+
+    return htf_trend_test.start_or_get(days=min(max(days, 365.0), 4000.0), refresh=refresh)
+
+
 @router.get("/signal-entry", dependencies=[Depends(require_owner_action)])
 def analytics_signal_entry():
     """(#signal-path-2026-12-05) Исполненные и неисполненные сигналы — ход цены
