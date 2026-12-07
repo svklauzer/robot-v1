@@ -467,6 +467,17 @@ def analytics_donchian_portfolio(days: float = 3000.0, refresh: bool = False):
     return donchian_portfolio.start_or_get(days=min(max(days, 365.0), 4000.0), refresh=refresh)
 
 
+@router.get("/donchian-filters", dependencies=[Depends(require_owner_action)])
+def analytics_donchian_filters(days: float = 3000.0, refresh: bool = False):
+    """(#donchian-filters-2026-12-07) Фильтры боковика для Дончиана 20/10
+    (SMA200, ADX≥20, объём выше среднего): отсечённые сделки против
+    оставленных по половинам и портфель с фильтром против без. В фоне;
+    опрашивать без refresh. Ничего не включает."""
+    from services import donchian_filters
+
+    return donchian_filters.start_or_get(days=min(max(days, 365.0), 4000.0), refresh=refresh)
+
+
 @router.get("/signal-entry", dependencies=[Depends(require_owner_action)])
 def analytics_signal_entry():
     """(#signal-path-2026-12-05) Исполненные и неисполненные сигналы — ход цены

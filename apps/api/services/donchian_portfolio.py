@@ -37,9 +37,82 @@ DIR_CAPS = (None, 0.05, 0.10)
 DAY_MS = 86_400_000
 
 
-def _prep(cs: list) -> dict:
+FILTERS = ("sma200", "adx20", "volume")
+
+
+def sma(values: list[float], n: int) -> list[float | None]:
+    out: list[float | None] = [None] * len(values)
+    s = 0.0
+    for i, v in enumerate(values):
+        s += v
+        if i >= n:
+            s -= values[i - n]
+        if i >= n - 1:
+            out[i] = s / n
+    return out
+
+
+def adx(cs: list, n: int = 14) -> list[float | None]:
+    """ADX по Уайлдеру; значение бара i — по закрытым барам до i включительно."""
+    out: list[float | None] = [None] * len(cs)
+    if len(cs) < 2 * n + 1:
+        return out
+    tr, pdm, mdm = [0.0], [0.0], [0.0]
+    for i in range(1, len(cs)):
+        h, l, pc = float(cs[i][2]), float(cs[i][3]), float(cs[i - 1][4])
+        ph, pl = float(cs[i - 1][2]), float(cs[i - 1][3])
+        up, dn = h - ph, pl - l
+        pdm.append(up if up > dn and up > 0 else 0.0)
+        mdm.append(dn if dn > up and dn > 0 else 0.0)
+        tr.append(max(h - l, abs(h - pc), abs(l - pc)))
+    atr_s, p_s, m_s = sum(tr[1:n + 1]), sum(pdm[1:n + 1]), sum(mdm[1:n + 1])
+    dxs = []
+    for i in range(n, len(cs)):
+        if i > n:
+            atr_s = atr_s - atr_s / n + tr[i]
+            p_s = p_s - p_s / n + pdm[i]
+            m_s = m_s - m_s / n + mdm[i]
+        pdi = 100 * p_s / atr_s if atr_s else 0.0
+        mdi = 100 * m_s / atr_s if atr_s else 0.0
+        dx = 100 * abs(pdi - mdi) / (pdi + mdi) if pdi + mdi else 0.0
+        dxs.append(dx)
+        if len(dxs) == n:
+            a = sum(dxs) / n
+            out[i] = a
+        elif len(dxs) > n:
+            a = (out[i - 1] * (n - 1) + dx) / n
+            out[i] = a
+    return out
+
+
+def filter_pass(name: str | None, ind: dict, i: int, side: str) -> bool:
+    """Фильтр боковика на баре сигнала i (по закрытым данным). Индикатора ещё
+    нет (история короче окна) — сигнал не проходит."""
+    if name is None:
+        return True
+    if name == "sma200":
+        v = ind["sma200"][i]
+        return v is not None and (ind["close"][i] > v if side == "long" else ind["close"][i] < v)
+    if name == "adx20":
+        v = ind["adx"][i]
+        return v is not None and v >= 20.0
+    if name == "volume":
+        v = ind["vol20"][i - 1] if i >= 1 else None
+        return v is not None and v > 0 and ind["vol"][i] > v
+    raise ValueError(name)
+
+
+def indicators(cs: list) -> dict:
+    closes = [float(c[4]) for c in cs]
+    vols = [float(c[5] or 0.0) for c in cs]
+    return {"close": closes, "vol": vols, "sma200": sma(closes, 200), "adx": adx(cs, 14),
+            "vol20": sma(vols, 20)}
+
+
+def _prep(cs: list, filt: str | None = None) -> dict:
     """По символу: свечи по ts, ATR, сигналы входа/выхода по закрытию дня."""
     a = atr(cs, ATR_N)
+    ind = indicators(cs) if filt else None
     by_ts, sig, ex_long, ex_short = {}, {}, set(), set()
     for i, c in enumerate(cs):
         ts = int(c[0]) // DAY_MS * DAY_MS
@@ -48,10 +121,9 @@ def _prep(cs: list) -> dict:
         if i >= ENTRY_N:
             hi = max(float(x[2]) for x in cs[i - ENTRY_N:i])
             lo = min(float(x[3]) for x in cs[i - ENTRY_N:i])
-            if cl > hi:
-                sig[i] = "long"
-            elif cl < lo:
-                sig[i] = "short"
+            side = "long" if cl > hi else "short" if cl < lo else None
+            if side and (filt is None or filter_pass(filt, ind, i, side)):
+                sig[i] = side
         if i >= EXIT_N:
             if cl < min(float(x[3]) for x in cs[i - EXIT_N:i]):
                 ex_long.add(i)
@@ -61,8 +133,8 @@ def _prep(cs: list) -> dict:
 
 
 def simulate(data: dict[str, list], *, risk: float, dir_cap: float | None, cost_fn,
-             sides: tuple = ("long", "short"), start_equity: float = 1.0) -> dict:
-    prep = {s: _prep(cs) for s, cs in data.items() if len(cs) > ENTRY_N + ATR_N + 2}
+             sides: tuple = ("long", "short"), start_equity: float = 1.0, filt: str | None = None) -> dict:
+    prep = {s: _prep(cs, filt) for s, cs in data.items() if len(cs) > ENTRY_N + ATR_N + 2}
     days = sorted({ts for p in prep.values() for ts in p["by_ts"]})
     eq = start_equity
     pos: dict[str, dict] = {}            # символ → позиция
