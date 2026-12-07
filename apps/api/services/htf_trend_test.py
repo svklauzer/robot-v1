@@ -330,8 +330,11 @@ def start_or_get(days: float = 3000.0, symbols: list[str] | None = None, refresh
     with _LOCK:
         st = dict(_STATE)
         if st.get("status") == "running":
-            return {"status": "computing", "progress": st.get("progress"), "started_at": st.get("started_at")}
-        if st.get("status") == "done" and not refresh and st.get("days") == days:
+            return {"status": "computing", "elapsed_sec": round(time.time() - float(st.get("started_at") or time.time())), "progress": st.get("progress"), "started_at": st.get("started_at")}
+        # refresh перезапускает только результат старше 10 минут: опрос с
+        # refresh=true иначе бесконечно запускал расчёт заново
+        fresh = time.time() - float(st.get("finished_at") or 0) < 600
+        if st.get("status") == "done" and (not refresh or fresh) and st.get("days") == days:
             return {"status": "done", "days": days, **st["result"]}
         if st.get("status") == "error" and not refresh:
             _STATE["status"] = "idle"

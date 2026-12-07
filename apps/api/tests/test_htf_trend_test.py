@@ -114,3 +114,19 @@ def test_young_coin_window_shrinks_in_20pct_steps(monkeypatch):
     g = ht._STATE["result"]["systems"]["donchian"]["groups"]["both.channel"]
     assert len(g["rule_minus_control_halves"]) == 2 and "control_by_year" in g
     ht._STATE.clear(); ht._STATE["status"] = "idle"
+
+
+def test_polling_with_refresh_does_not_restart_a_fresh_result(monkeypatch):
+    import time as _t
+
+    started = []
+    monkeypatch.setattr(ht.threading, "Thread",
+                        lambda target, args, daemon: type("T", (), {"start": lambda self: started.append(1)})())
+    ht._STATE.clear()
+    ht._STATE.update({"status": "done", "days": 3000.0, "result": {"systems": {}}, "finished_at": _t.time()})
+    assert ht.start_or_get(days=3000.0, refresh=True)["status"] == "done" and not started
+    ht._STATE["finished_at"] = _t.time() - 3600
+    assert ht.start_or_get(days=3000.0, refresh=True)["status"] == "computing" and started
+    out = ht.start_or_get(days=3000.0, refresh=True)          # идёт расчёт — не перезапускать
+    assert out["status"] == "computing" and "elapsed_sec" in out and len(started) == 1
+    ht._STATE.clear(); ht._STATE["status"] = "idle"
