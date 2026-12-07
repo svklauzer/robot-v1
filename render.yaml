@@ -476,7 +476,7 @@ services:
       # когда ожидание лестницы плана отрицательно с уверенностью 95%.
       # Траекторий меньше TP_REACH_MIN_SAMPLE — вход пропускается.
       - key: TP_REACH_MODE
-        value: "enforce"
+        value: "shadow"
       - key: TP_REACH_PATH_ENABLED
         value: "true"
       - key: TP_REACH_PATH_HORIZON_HOURS
