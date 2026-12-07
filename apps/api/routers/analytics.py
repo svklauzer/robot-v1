@@ -456,6 +456,17 @@ def analytics_htf_trend_test(days: float = 3000.0, refresh: bool = False):
     return htf_trend_test.start_or_get(days=min(max(days, 365.0), 4000.0), refresh=refresh)
 
 
+@router.get("/donchian-portfolio", dependencies=[Depends(require_owner_action)])
+def analytics_donchian_portfolio(days: float = 3000.0, refresh: bool = False):
+    """(#donchian-portfolio-2026-12-07) Портфельная симуляция Дончиана 20/10 на
+    дневках: один счёт, все символы, риск на сделку 0.25–2 %, лимит риска на
+    направление, плечо до 10, издержки и funding. CAGR, просадка, годы,
+    половины. В фоне; опрашивать без refresh. Ничего не включает."""
+    from services import donchian_portfolio
+
+    return donchian_portfolio.start_or_get(days=min(max(days, 365.0), 4000.0), refresh=refresh)
+
+
 @router.get("/signal-entry", dependencies=[Depends(require_owner_action)])
 def analytics_signal_entry():
     """(#signal-path-2026-12-05) Исполненные и неисполненные сигналы — ход цены
