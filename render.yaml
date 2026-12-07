@@ -529,6 +529,21 @@ services:
       # включать после /analytics/stop-width-market (обе половины в плюс)
       - key: TREND_STOP_CAP_MODE
         value: "off"
+      # (#donchian-engine-2026-12-07) Дончиан 20/10 на дневках — бумажная книга.
+      # Риск 2 % на сделку и обе стороны — решение владельца 07.12 (бэктест:
+      # ~90 %/год, просадка −77 %; перед live пересмотреть).
+      - key: DONCHIAN_ENABLED
+        value: "true"
+      - key: DONCHIAN_RISK_PCT
+        value: "2.0"
+      - key: DONCHIAN_SIDES
+        value: "long,short"
+      - key: DONCHIAN_ENTRY_N
+        value: "20"
+      - key: DONCHIAN_EXIT_N
+        value: "10"
+      - key: DONCHIAN_STOP_ATR
+        value: "2.0"
       # (#late-entry-full-size-2026-12-04) поздний вход по RSI — полный размер
       - key: RSI_LATE_ENTRY_RISK_MULTIPLIER
         value: "1.0"

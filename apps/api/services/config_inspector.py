@@ -94,6 +94,7 @@ _GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
                             "OKX_", "ACTIVE_EXCHANGE", "KRAKEN_")),
     ("Арбитраж", ("FUNDING_ARB", "CROSS_FARB", "FUNDING_", "ARB_")),
     ("Grid", ("GRID_",)),
+    ("Donchian", ("DONCHIAN_",)),
     ("ML", ("ML_",)),
     # LOOP_ — поведение самого торгового цикла (пульс отчёта о простое и т.п.).
     # (#limit-entry-2026-09-19) ENTRY_ORDER_TYPE — чем отправляется вход,
@@ -190,6 +191,7 @@ _PINNED_PREFIXES: tuple[str, ...] = (
     "LEARNING_",                        # условия входа в learning-режиме
     "SCALP_", "RANGE_", "CRT_",         # пороги альт-движков
     "GRID_", "FUNDING_ARB", "CROSS_FARB",
+    "DONCHIAN_",                        # дневной трендовый движок
     # (#okx-funding-2026-09-12) Наблюдение ставок: без него экономику арбитража
     # не по чему пересчитать — вычищать из блупринта нельзя.
     "FUNDING_OBSERVE",

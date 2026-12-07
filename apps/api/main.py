@@ -90,6 +90,7 @@ from routers.audit import router as audit_router
 from routers.funding_arb import router as funding_arb_router
 from routers.grid import router as grid_router
 from routers.grid_v2 import router as grid_v2_router
+from routers.donchian import router as donchian_router
 from routers.ml import router as ml_router
 from routers.payments import router as payments_router
 from routers.reports import router as reports_router
@@ -833,6 +834,7 @@ async def background_grid_loop():
 
     interval = float(getattr(settings, "GRID_TICK_INTERVAL_SEC", 20.0))
     v2 = None
+    dch = None
     while grid_loop_enabled:
         try:
             if engine.store.is_enabled():
@@ -851,6 +853,19 @@ async def background_grid_loop():
                         log_event(logger, logging.INFO, "grid_v2_tick", **{k: res[k] for k in ("stopped", "opened", "errors")})
         except Exception as e:  # noqa: BLE001
             log_event(logger, logging.ERROR, "grid_v2_loop_error", error_type=type(e).__name__, error=str(e))
+        # (#donchian-engine-2026-12-07) Дончиан на дневках — своя бумажная книга
+        try:
+            if bool(getattr(settings, "DONCHIAN_ENABLED", True)):
+                if dch is None:
+                    from services.donchian_engine import DonchianEngine
+                    dch = DonchianEngine()
+                if dch.has_work():
+                    res = await asyncio.to_thread(dch.tick)
+                    if res.get("opened") or res.get("closed") or res.get("errors"):
+                        log_event(logger, logging.INFO, "donchian_tick",
+                                  **{k: res[k] for k in ("opened", "closed", "skipped", "errors")})
+        except Exception as e:  # noqa: BLE001
+            log_event(logger, logging.ERROR, "donchian_loop_error", error_type=type(e).__name__, error=str(e))
         await asyncio.sleep(interval)
 
 
@@ -1031,6 +1046,7 @@ app.include_router(audit_router)
 app.include_router(funding_arb_router)
 app.include_router(grid_router)
 app.include_router(grid_v2_router)
+app.include_router(donchian_router)
 # (#audit-2026-08-27) /ml/status и /ml/shadow-report живут ЗДЕСЬ (routers/ml.py,
 # через MLIntelligenceHub) — раньше main.py ниже по файлу объявлял вторые,
 # другие реализации на тех же путях; FastAPI матчит первый зарегистрированный

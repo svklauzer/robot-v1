@@ -2035,6 +2035,29 @@ class Settings(BaseSettings):
     GRID_V2_INVESTMENT_USDT: float = 50.0      # маржа одного бота
     GRID_V2_RESTART_HOURS: float = 48.0        # авто-бот перецентрируется (как в бэктесте)
     GRID_V2_COOLDOWN_HOURS: float = 4.0        # пауза после стопа за краем
+    # =========================
+    # ДОНЧИАН 20/10 НА ДНЕВКАХ — бумажный движок (#donchian-engine-2026-12-07)
+    # =========================
+    # Первый вход с проверенным перевесом: 6.5 лет, 15 символов, правило минус
+    # случайный вход +0.52R / +0.45R по половинам, портфель при риске 2 % —
+    # ~90 %/год при просадке −77 % (бэктест; живая просадка обычно глубже).
+    # Фильтры боковика (SMA200, ADX≥20, объём) отвергнуты 07.12: отсекали
+    # лучшие сделки. Отдельная бумажная книга (services/donchian_engine.py),
+    # реальных ордеров нет. Риск 2 % и обе стороны — решение владельца 07.12.
+    DONCHIAN_ENABLED: bool = True
+    DONCHIAN_AUTO_START: bool = True           # дефолт рантайм-флага при первом старте
+    DONCHIAN_SYMBOLS: str = ""                 # пусто — OKX_SYMBOLS
+    DONCHIAN_SIDES: str = "long,short"
+    DONCHIAN_ENTRY_N: int = 20                 # пробой канала N дней
+    DONCHIAN_EXIT_N: int = 10                  # выход по каналу M дней против позиции
+    DONCHIAN_ATR_N: int = 20
+    DONCHIAN_STOP_ATR: float = 2.0
+    DONCHIAN_RISK_PCT: float = 2.0             # риск на сделку, % капитала книги
+    DONCHIAN_MAX_LEVERAGE: float = 10.0        # номинал всех позиций / капитал
+    DONCHIAN_START_EQUITY_USDT: float = 0.0    # 0 — RISK_EQUITY_USDT
+    DONCHIAN_FUNDING_PER_DAY_PCT: float = 0.03 # лонгу, как в бэктесте
+    DONCHIAN_STOP_CHECK_SEC: float = 300.0
+    DONCHIAN_MAX_LATE_ENTRY_HOURS: float = 6.0 # вчерашний пробой после простоя не догоняем
     # (#kill-losers-2026-07-28) Стоп-кран поверх рантайм-флага. GRID_ENABLED —
     # только дефолт при первом старте; реальное состояние живёт в grid_store и
     # переключается из UI, поэтому правкой конфига сетку было не остановить.
