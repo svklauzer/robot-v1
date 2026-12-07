@@ -91,3 +91,26 @@ def test_worker_runs_both_systems_and_frees_memory(monkeypatch):
     assert ("A/USDT", "1d") in forgot and ("A/USDT", "4h") in forgot
     assert ht.start_or_get(days=1000.0)["status"] == "done"
     ht._STATE.clear(); ht._STATE["status"] = "idle"
+
+
+def test_young_coin_window_shrinks_in_20pct_steps(monkeypatch):
+    from services import candle_store
+
+    calls = []
+    d1 = _walk(2500, seed=9)
+
+    def get(sym, *, tf, days, max_pages):
+        calls.append((tf, round(days)))
+        if days > 2000:          # до листинга — пусто
+            return []
+        return (d1 if tf == "1d" else _walk(int(days * 6), seed=3, vol=0.01))[-int(days * ht.TF_DAYS_INV[tf]):]
+
+    monkeypatch.setattr(candle_store, "get", get)
+    monkeypatch.setattr(candle_store, "forget", lambda s, tf: None)
+    monkeypatch.setattr("services.tp_reachability.round_trip_cost_pct", lambda s: 0.1)
+    ht._STATE.clear(); ht._STATE.update({"status": "running", "days": 3000.0})
+    ht._worker(3000.0, ["A/USDT"])
+    assert ("1d", 1920) in calls                       # 3000 → 2400 → 1920, а не сразу 1500
+    g = ht._STATE["result"]["systems"]["donchian"]["groups"]["both.channel"]
+    assert len(g["rule_minus_control_halves"]) == 2 and "control_by_year" in g
+    ht._STATE.clear(); ht._STATE["status"] = "idle"

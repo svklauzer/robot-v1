@@ -231,6 +231,13 @@ def summarize(trades: list[dict], *, detail: bool = True) -> dict:
                 ts = sorted(t["ts"] for t in rule)
                 cut = ts[len(ts) // 2]
                 g["halves"] = [_stats([t for t in rule if t["ts"] < cut]), _stats([t for t in rule if t["ts"] >= cut])]
+                ch = [_stats([t for t in ctrl if t["ts"] < cut]), _stats([t for t in ctrl if t["ts"] >= cut])]
+                g["control_halves"] = ch
+                g["rule_minus_control_halves"] = [
+                    round(a["avg_r"] - b["avg_r"], 3) if a.get("avg_r") is not None and b.get("avg_r") is not None
+                    else None for a, b in zip(g["halves"], ch)]
+                g["control_by_year"] = {y: _avg([t["r"] for t in ctrl if t["year"] == y])
+                                        for y in sorted({t["year"] for t in ctrl})}
                 g["by_year"] = {y: _avg([t["r"] for t in rule if t["year"] == y]) for y in sorted({t["year"] for t in rule})}
                 by_sym = {s: _avg([t["r"] for t in rule if t["sym"] == s]) for s in sorted({t["sym"] for t in rule})}
                 g["by_symbol"] = by_sym
@@ -285,13 +292,15 @@ def _worker(days: float, symbols: list[str]) -> None:
                     _STATE["progress"] = f"{system} {idx}/{len(symbols)} {sym}"
                 cs = []
                 try:
+                    # монета моложе окна: первая страница пустая и пейджер стоит —
+                    # окно сокращается шагами по 20 %, чтобы не терять годы истории
                     d = days
                     while d >= 120:
                         cs = candle_store.get(sym, tf=tf, days=d, max_pages=1500)
                         if len(cs) >= d * TF_DAYS_INV[tf] * 0.5:
                             break
                         candle_store.forget(sym, tf)
-                        d /= 2
+                        d *= 0.8
                 except Exception as exc:  # noqa: BLE001
                     errors[f"{system}:{sym}"] = str(exc)[:200]
                     continue
