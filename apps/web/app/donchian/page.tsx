@@ -124,6 +124,15 @@ export default function DonchianPage() {
         <Card title="Нереализовано" value={`${fmt(eq.unrealized)} USDT`} tone={tone(eq.unrealized)} />
         <Card title="Открыто позиций" value={positions.length} sub={`номинал/капитал ${fmt(eq.notional_to_equity)}×`} />
         <Card title="Закрыто сделок" value={totals.closed ?? 0} sub={`в плюсе ${totals.wins ?? 0} · ср. ${fmt(totals.avg_r)}R · Σ ${fmt(totals.sum_r)}R`} tone={tone(totals.sum_r)} />
+        {/* (#donchian-universe-2026-12-08) Исходные 15 и расширение считаются отдельно */}
+        {state?.by_group ? (
+          <Card
+            title="Группы символов"
+            value={`${state.by_group.base?.closed ?? 0} / ${state.by_group.ext?.closed ?? 0}`}
+            sub={`исходные Σ ${fmt(state.by_group.base?.sum_r)}R · расширение Σ ${fmt(state.by_group.ext?.sum_r)}R`}
+            tone={tone(state.by_group.ext?.sum_r)}
+          />
+        ) : null}
       </section>
 
       <section className="rounded-2xl border border-emerald-900 bg-black/30 p-5">

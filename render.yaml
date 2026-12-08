@@ -279,7 +279,7 @@ services:
       # ── TREND ENGINE (Настройка на забор движения + защита от шума) ───────
       # 1. Запрещаем входы по тренду, если цена улетела далеко от опоры (KAMA/EMA)
       - key: TREND_TRIGGER_MODE
-        value: "enforce"
+        value: "shadow"
       - key: TREND_MAX_EXTENSION_ATR
         value: "1.8"
       - key: TZ_ADX_MIN
@@ -287,7 +287,7 @@ services:
       - key: TZ_STOCH_ZONE
         value: "35.0"
       - key: TZ_MODE
-        value: enforce
+        value: shadow
       # (#tz-enforce-adx-rising-2026-09-03) Добавлено adx_rising — беспороговое
       # семейство «ADX растёт» (отдельно от некалиброванного порога TZ_ADX_MIN,
       # который остаётся в тени). Вход в УЖЕ ЗАТУХАЮЩИЙ тренд был источником
@@ -492,7 +492,7 @@ services:
       # вердикт пишется в план сделки, enforce — такой вход не открывается.
       # 3. Включаем блокировку входов, если импульс 15м уже перегрет
       - key: MOMENTUM_GATE_MODE
-        value: "enforce"
+        value: "shadow"
       - key: TP_REACH_EV_MARGIN
         value: "1.0" # Снижаем требования к частоте до минимума, отключая гейт 05/10/2026
       - key: TP_REACH_MIN_SAMPLE
@@ -520,7 +520,7 @@ services:
       # (#target-geometry-2026-12-04) первая структурная цель не ближе стопа:
       # тренд — TP1, CRT — край диапазона. off | shadow | enforce
       - key: TARGET_GEOMETRY_GATE_MODE
-        value: "enforce"
+        value: "shadow"
       - key: TARGET_GEOMETRY_GATE_ENGINES
         value: "trend,crt"
       - key: TARGET_GEOMETRY_MIN_R

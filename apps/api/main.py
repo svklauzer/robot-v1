@@ -3100,8 +3100,19 @@ def _intelligence_effective_confidence(result) -> float:
 # (#scan-cache-2026-09-16) Последний результат readonly-скана и замок от
 # наложения. Эндпоинт синхронный — FastAPI исполняет его в пуле потоков, поэтому
 # замок потоковый.
-_SCAN_CACHE: dict = {"at": 0.0, "payload": None}
+_SCAN_CACHE: dict = {"at": 0.0, "payload": None, "started": 0.0, "gen": 0,
+                     "error": None, "failures": 0}
 _SCAN_CACHE_LOCK = Lock()
+# (#scan-watchdog-2026-12-08) 08.12 скан на странице отдавал картину 20-часовой
+# давности (age_sec 75002 при ttl 60, refreshing=true): фоновый пересчёт завис
+# (запрос к бирже без ответа) и держал замок вечно, а все следующие вызовы
+# видели «скан уже идёт» и отдавали старое. Теперь пересчёт, идущий дольше
+# _SCAN_MAX_REFRESH_SEC, считается зависшим: замок заменяется, стартует новый,
+# а результат зависшего потока (если он очнётся) отбрасывается. Возраст сверх
+# _SCAN_STALE_SEC помечается stale=true, чтобы страница не выдавала старое за
+# живое.
+_SCAN_MAX_REFRESH_SEC = 120.0
+_SCAN_STALE_SEC = 300.0
 
 
 @app.get("/intelligence/scan", dependencies=[Depends(require_owner_action)])
@@ -3118,21 +3129,58 @@ def intelligence_scan_readonly():
     в другом потоке — второй не запускается: отдаётся прошлый результат, а без
     него `busy` (страница тогда держит прежнюю картину).
     """
+    global _SCAN_CACHE_LOCK
     ttl = max(0.0, float(getattr(settings, "INTEL_SCAN_CACHE_SEC", 60.0)))
     cached, cached_at = _SCAN_CACHE["payload"], float(_SCAN_CACHE["at"])
 
     def from_cache(refreshing: bool) -> dict:
         age = round(time.time() - cached_at, 1)
         return {**cached, "cache": {"hit": True, "age_sec": age, "ttl_sec": ttl,
-                                    "refreshing": refreshing}}
+                                    "refreshing": refreshing,
+                                    "stale": age > max(_SCAN_STALE_SEC, 5 * ttl),
+                                    "failures": int(_SCAN_CACHE.get("failures") or 0),
+                                    "last_error": _SCAN_CACHE.get("error")}}
 
     if cached is not None and ttl > 0 and time.time() - cached_at < ttl:
         return from_cache(False)
 
-    if not _SCAN_CACHE_LOCK.acquire(blocking=False):
-        if cached is not None:
-            return from_cache(True)
-        return {"status": "busy", "mode": "readonly_live", "symbols": [], "results": []}
+    lock = _SCAN_CACHE_LOCK
+    if not lock.acquire(blocking=False):
+        started = float(_SCAN_CACHE.get("started") or 0.0)
+        if started and time.time() - started > _SCAN_MAX_REFRESH_SEC:
+            # пересчёт завис: заменяем замок и начинаем заново
+            _SCAN_CACHE["gen"] = int(_SCAN_CACHE.get("gen") or 0) + 1
+            _SCAN_CACHE["failures"] = int(_SCAN_CACHE.get("failures") or 0) + 1
+            _SCAN_CACHE["error"] = f"refresh_hung_{int(time.time() - started)}s"
+            log_event(logger, logging.ERROR, "intel_scan_refresh_hung",
+                      seconds=int(time.time() - started))
+            _SCAN_CACHE_LOCK = lock = Lock()
+            lock.acquire()
+        else:
+            if cached is not None:
+                return from_cache(True)
+            return {"status": "busy", "mode": "readonly_live", "symbols": [], "results": []}
+
+    gen = int(_SCAN_CACHE.get("gen") or 0)
+    _SCAN_CACHE["started"] = time.time()
+
+    def _store(fresh: dict) -> None:
+        if int(_SCAN_CACHE.get("gen") or 0) != gen:
+            return                                   # результат зависшего потока
+        if fresh.get("status") == "ok":
+            _SCAN_CACHE["payload"], _SCAN_CACHE["at"] = fresh, time.time()
+            _SCAN_CACHE["error"], _SCAN_CACHE["failures"] = None, 0
+        else:
+            _SCAN_CACHE["failures"] = int(_SCAN_CACHE.get("failures") or 0) + 1
+            _SCAN_CACHE["error"] = f"status_{fresh.get('status')}"
+
+    def _finish() -> None:
+        if int(_SCAN_CACHE.get("gen") or 0) == gen:
+            _SCAN_CACHE["started"] = 0.0
+        try:
+            lock.release()
+        except RuntimeError:
+            pass
 
     # (#ui-speed-2026-12-05) Устаревший кеш отдаётся сразу, пересчёт — в фоне:
     # синхронный скан 15 символов шёл до 45 с, и страница «Решения» всё это
@@ -3140,25 +3188,27 @@ def intelligence_scan_readonly():
     if cached is not None:
         def _refresh():
             try:
-                fresh = _intelligence_scan_compute()
-                if fresh.get("status") == "ok":
-                    _SCAN_CACHE["payload"], _SCAN_CACHE["at"] = fresh, time.time()
+                _store(_intelligence_scan_compute())
             except Exception as exc:  # noqa: BLE001
+                if int(_SCAN_CACHE.get("gen") or 0) == gen:
+                    _SCAN_CACHE["failures"] = int(_SCAN_CACHE.get("failures") or 0) + 1
+                    _SCAN_CACHE["error"] = str(exc)[:200]
                 log_event(logger, logging.ERROR, "intel_scan_refresh_error", error=str(exc)[:200])
             finally:
-                _SCAN_CACHE_LOCK.release()
+                _finish()
 
         threading.Thread(target=_refresh, daemon=True).start()
         return from_cache(True)
 
     try:
         payload = _intelligence_scan_compute()
-        if payload.get("status") == "ok":
-            _SCAN_CACHE["payload"], _SCAN_CACHE["at"] = payload, time.time()
+        _store(payload)
         return {**payload, "cache": {"hit": False, "age_sec": 0.0, "ttl_sec": ttl,
-                                     "refreshing": False}}
+                                     "refreshing": False, "stale": False,
+                                     "failures": int(_SCAN_CACHE.get("failures") or 0),
+                                     "last_error": _SCAN_CACHE.get("error")}}
     finally:
-        _SCAN_CACHE_LOCK.release()
+        _finish()
 
 
 def _intelligence_scan_compute():

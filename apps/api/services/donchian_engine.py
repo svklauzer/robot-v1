@@ -46,9 +46,25 @@ def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def _split(raw) -> list[str]:
+    return [s.strip() for s in str(raw or "").split(",") if s.strip()]
+
+
+def _base_symbols() -> list[str]:
+    return _split(_cfg("DONCHIAN_SYMBOLS", "") or _cfg("OKX_SYMBOLS", ""))
+
+
 def _symbols() -> list[str]:
-    raw = str(_cfg("DONCHIAN_SYMBOLS", "") or _cfg("OKX_SYMBOLS", "") or "")
-    return [s.strip() for s in raw.split(",") if s.strip()]
+    """Исходные символы + расширение (#donchian-universe-2026-12-08), без дублей."""
+    out = _base_symbols()
+    for s in _split(_cfg("DONCHIAN_EXTRA_SYMBOLS", "")):
+        if s not in out:
+            out.append(s)
+    return out
+
+
+def _group(symbol: str) -> str:
+    return "base" if symbol in _base_symbols() else "ext"
 
 
 def _sides() -> tuple:
@@ -114,6 +130,7 @@ class DonchianEngine:
         self.history: list[dict] = []
         self.skipped: list[dict] = []
         self.last_stop_check = 0.0
+        self.bad_until: dict[str, int] = {}   # символ без данных: пауза (мс)
         self._load()
 
     # ── персист ─────────────────────────────────────────────────────────────
@@ -222,7 +239,8 @@ class DonchianEngine:
         pos = {"symbol": symbol, "side": side, "entry": price, "stop": stop, "notional": notional,
                "qty": notional / price, "risk_usd": risk_usd, "equity_at_entry": eq,
                "opened_at": _now_iso(), "signal_bar_ts": bar_ts, "atr": atr_val,
-               "stop_pct": round(stop_dist / price * 100, 4), "funding_usd": 0.0, "mark": price}
+               "stop_pct": round(stop_dist / price * 100, 4), "funding_usd": 0.0, "mark": price,
+               "group": _group(symbol)}
         self.positions[symbol] = pos
         return pos
 
@@ -237,7 +255,7 @@ class DonchianEngine:
                                     "stop_pct")},
                "exit": price, "closed_at": _now_iso(), "reason": reason,
                "pnl_usdt": round(pnl - p.get("funding_usd", 0.0), 6), "funding_usdt": round(p.get("funding_usd", 0.0), 6),
-               "cost_usdt": round(cost, 6),
+               "cost_usdt": round(cost, 6), "group": p.get("group") or _group(symbol),
                "r": round((pnl - p.get("funding_usd", 0.0)) / p["risk_usd"], 4) if p["risk_usd"] else None}
         self.history.append(rec)
         return rec
@@ -277,9 +295,12 @@ class DonchianEngine:
                 self.last_stop_check = time.time()
             # 2) новые закрытые дневки
             for sym in _symbols():
+                if now_ms < self.bad_until.get(sym, 0):
+                    continue
                 try:
                     bars = self._closed_daily(sym, now_ms)
                     if not bars:
+                        self.bad_until[sym] = now_ms + 6 * 3_600_000   # нет данных: не долбим 6 ч
                         continue
                     last_ts = int(bars[-1][0])
                     if self.last_bar.get(sym) == last_ts:
@@ -319,6 +340,7 @@ class DonchianEngine:
                         else:
                             out["skipped"].append({"symbol": sym, "side": sig["breakout"]})
                 except Exception as exc:  # noqa: BLE001
+                    self.bad_until[sym] = now_ms + 6 * 3_600_000
                     out["errors"].append({"symbol": sym, "stage": "daily", "error": str(exc)[:200]})
             self._save()
         return out
@@ -339,6 +361,16 @@ class DonchianEngine:
             return rec
 
     # ── снимок ──────────────────────────────────────────────────────────────
+    @staticmethod
+    def _by_group(closed: list) -> dict:
+        out: dict = {}
+        for g in ("base", "ext"):
+            rs = [h["r"] for h in closed if h.get("r") is not None and (h.get("group") or "base") == g]
+            out[g] = {"closed": len(rs), "wins": sum(1 for r in rs if r > 0),
+                      "avg_r": round(sum(rs) / len(rs), 4) if rs else None,
+                      "sum_r": round(sum(rs), 4) if rs else 0.0}
+        return out
+
     def snapshot(self, with_prices: bool = True) -> dict:
         with _LOCK:
             prices = {}
@@ -357,7 +389,7 @@ class DonchianEngine:
                 watch = self.watch.get(sym, {})
                 exit_lvl = watch.get("next_exit_low") if p["side"] == "long" else watch.get("next_exit_high")
                 pos.append({**{k: p[k] for k in ("symbol", "side", "entry", "stop", "notional", "risk_usd",
-                                                 "opened_at", "stop_pct")},
+                                                 "opened_at", "stop_pct")}, "group": p.get("group") or _group(sym),
                             "mark": px, "unrealized_usdt": round(upnl, 6),
                             "r_open": round((upnl - p.get("funding_usd", 0.0)) / p["risk_usd"], 3) if p["risk_usd"] else None,
                             "funding_usdt": round(p.get("funding_usd", 0.0), 6), "channel_exit_level": exit_lvl})
@@ -379,5 +411,7 @@ class DonchianEngine:
                 "totals": {"closed": len(closed), "wins": sum(1 for r in rs if r > 0),
                            "avg_r": round(sum(rs) / len(rs), 4) if rs else None,
                            "sum_r": round(sum(rs), 4) if rs else 0.0},
+                "by_group": self._by_group(closed),
+                "unavailable": sorted(s for s, u in self.bad_until.items() if u > int(time.time() * 1000)),
                 "skipped": list(reversed(self.skipped[-20:])),
             }

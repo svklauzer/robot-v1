@@ -319,6 +319,12 @@ export default function IntelligencePage() {
                 {scanData?.cache?.ttl_sec
                   ? ` · скан ${scanData.cache.hit ? `${Math.round(scanData.cache.age_sec)} с назад` : "свежий"}, пересчёт раз в ${Math.round(scanData.cache.ttl_sec)} с`
                   : ""}
+                {/* (#scan-watchdog-2026-12-08) Данные старше ~5 минут не выдаём за живые. */}
+                {scanData?.cache?.stale ? (
+                  <span className="ml-2 rounded-lg border border-amber-500/60 px-2 py-0.5 text-amber-300">
+                    скан устарел{scanData.cache.last_error ? ` (${scanData.cache.last_error})` : ""}
+                  </span>
+                ) : null}
               </span>
               <select
                 value={scanStatusFilter}

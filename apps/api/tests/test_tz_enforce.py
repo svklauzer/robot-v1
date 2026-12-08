@@ -97,8 +97,10 @@ def test_shadow_mode_blocks_nothing(monkeypatch):
     assert reason == "mode_shadow"
 
 
-def test_enforce_is_the_default_now(monkeypatch):
-    """Дефолт — enforce: трендовые движки дают 96% убытка, полумеры кончились."""
+def test_enforce_mode_blocks_failed_conditions(monkeypatch):
+    """(#gates-shadow-2026-12-08) Режим задаём явно: дефолт конфига теперь shadow
+    (решение владельца 08.12), а тест проверяет логику enforce, не значение."""
+    monkeypatch.setattr(settings, "TZ_MODE", "enforce", raising=False)
     monkeypatch.setattr(settings, "TZ_ENFORCE_MIN_SAMPLE", 0, raising=False)
     monkeypatch.setattr(settings, "TZ_ENFORCE_CONDITIONS", "kama,adx,di,stoch,obv",
                         raising=False)

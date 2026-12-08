@@ -320,3 +320,33 @@ def test_the_trade_card_reads_the_tp1_rule_from_the_trade_snapshot():
     for key in ("tp1_partial_enabled", "tp1_partial_share", "post_tp1_lock_frac"):
         assert f"exit.{key}" in label, key
     assert "$ = вся позиция · на TP1 фиксируется 50%</span>" not in page
+
+
+def test_a_hung_refresh_is_abandoned_and_a_new_one_starts(scan):
+    """(#scan-watchdog-2026-12-08) Зависший пересчёт не должен держать замок
+    вечно: 08.12 скан отдавал кеш 20-часовой давности."""
+    main, calls = scan
+    main.intelligence_scan_readonly()
+    main._SCAN_CACHE["at"] = time.time() - 4000
+    assert main._SCAN_CACHE_LOCK.acquire(blocking=False)          # «зависший» поток
+    main._SCAN_CACHE["started"] = time.time() - (main._SCAN_MAX_REFRESH_SEC + 5)
+    stale = main.intelligence_scan_readonly()
+    assert stale["cache"]["stale"] is True and stale["cache"]["refreshing"] is True
+    assert main._SCAN_CACHE_LOCK.acquire(timeout=5)               # новый пересчёт закончился
+    main._SCAN_CACHE_LOCK.release()
+    assert calls["n"] == 2 and main._SCAN_CACHE["payload"]["n"] == 2
+    assert main._SCAN_CACHE["failures"] == 0 and main._SCAN_CACHE["error"] is None
+
+
+def test_a_young_refresh_is_not_abandoned(scan):
+    main, calls = scan
+    main.intelligence_scan_readonly()
+    main._SCAN_CACHE["at"] = time.time() - 61
+    assert main._SCAN_CACHE_LOCK.acquire(blocking=False)
+    main._SCAN_CACHE["started"] = time.time() - 5
+    try:
+        out = main.intelligence_scan_readonly()
+    finally:
+        main._SCAN_CACHE_LOCK.release()
+        main._SCAN_CACHE["started"] = 0.0
+    assert calls["n"] == 1 and out["cache"]["refreshing"] is True

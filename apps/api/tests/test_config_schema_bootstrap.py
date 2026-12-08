@@ -23,14 +23,18 @@ def test_schema_auto_create_can_be_explicitly_disabled():
     assert cfg.should_auto_create_schema is False
 
 
-def test_capital_leak_entry_gates_enforced_by_default():
+def test_entry_gate_modes_are_valid_and_blueprint_matches_defaults():
+    """(#gates-shadow-2026-12-08) Входные гейты по решению владельца 08.12 в
+    shadow: бот на бумаге, молчание не защищает капитал, а лишает данных.
+    Каждый гейт возвращается в enforce только по контрфактическим данным
+    (обе половины). Тест не зашивает режим — он проверяет, что значение
+    допустимо и что blueprint и дефолт не расходятся."""
     cfg = Settings()
-
-    assert cfg.TREND_TRIGGER_MODE == "enforce"
-    assert cfg.TZ_MODE == "enforce"
-    # (#market-path-2026-12-04) Гейт достижимости решает по ходу цены после
-    # похожих входов, а не по MFE наших сделок, — обоснование в тесте блупринта.
-    assert cfg.TP_REACH_MODE == "enforce"
+    env = _api_env()
+    for key in ("TREND_TRIGGER_MODE", "TZ_MODE", "TP_REACH_MODE",
+                "MOMENTUM_GATE_MODE", "TARGET_GEOMETRY_GATE_MODE"):
+        assert getattr(cfg, key) in {"off", "shadow", "enforce"}, key
+        assert str(env[key]).strip().lower() == getattr(cfg, key), key
 
 
 def test_dynamic_sizing_uses_capital_by_default():
@@ -161,7 +165,7 @@ def test_range_and_crt_undeclared_field_bug_is_fixed():
     assert cfg.CRT_REQUIRE_TREND_ALIGN is True
 
 
-def test_render_blueprint_enforces_capital_leak_entry_gates():
+def test_render_blueprint_capital_leak_entry_gates():
     repo_root = Path(__file__).resolve().parents[3]
     with (repo_root / "render.yaml").open(encoding="utf-8") as fh:
         blueprint = yaml.safe_load(fh)
@@ -169,8 +173,11 @@ def test_render_blueprint_enforces_capital_leak_entry_gates():
     api = next(s for s in blueprint["services"] if s["name"] == "robot-api")
     env = {row["key"]: row.get("value") for row in api["envVars"] if "key" in row}
 
-    assert env["TREND_TRIGGER_MODE"] == "enforce"
-    assert env["TZ_MODE"] == "enforce"
+    # (#gates-shadow-2026-12-08) Режим входных гейтов — решение владельца 08.12:
+    # shadow, возврат в enforce только по контрфактическим данным в обеих
+    # половинах; допустимость и совпадение с дефолтом проверяет тест выше.
+    for _gate in ("TREND_TRIGGER_MODE", "TZ_MODE", "TP_REACH_MODE"):
+        assert str(env[_gate]).strip().lower() in {"shadow", "enforce"}, _gate
     # (#tp-reach-shadow-2026-09-06) Здесь стоял `enforce`, и тест был прав: гейт
     # достижимости стережёт утечку капитала, и молча разоружить его нельзя.
     # 06.09 он отпущен НАМЕРЕННО и на время.
@@ -191,7 +198,6 @@ def test_render_blueprint_enforces_capital_leak_entry_gates():
     # перестроен на ход цены по свечам после входа (services/market_path.py)
     # и блокирует план, отрицательный на нём с уверенностью 95%. Журнальная
     # оценка осталась диагностикой и ничего не блокирует.
-    assert env["TP_REACH_MODE"] == "enforce"
     # 24.08.2026: TP_REACH_MAX_RATIO снят — он и создавал безусловный замок
     # (0.6 / 1.5 = 0.4%: пара с медианой ниже блокировалась навсегда).
     assert "TP_REACH_MAX_RATIO" not in env
@@ -216,6 +222,8 @@ def test_render_blueprint_enforces_capital_leak_entry_gates():
     assert env["REGIME_EXP_SIZING_ENABLED"] == "false"
     assert env["DYNAMIC_MARGIN_FAIR_SHARE"] == "false"
     assert env["DYNAMIC_MARGIN_B_CAP_PCT_OF_FREE"] == "1.0"
+
+
 
 
 def test_render_blueprint_is_a_bounded_directional_live_ramp():

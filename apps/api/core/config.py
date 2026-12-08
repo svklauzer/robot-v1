@@ -276,7 +276,7 @@ class Settings(BaseSettings):
     # движок активным, но требует входа у опоры (extension <= порога), где
     # математически есть риск/прибыль, вместо покупки/шорта в случайной точке
     # очередного скана.
-    TREND_TRIGGER_MODE: str = "enforce"
+    TREND_TRIGGER_MODE: str = "shadow"
 
     # (#tz-shadow-2026-08-03) Условия входа по ТЗ.
     # Основание: по /analytics/mfe-mae у trend_up edge_ratio 0.943 — средний ход
@@ -328,7 +328,7 @@ class Settings(BaseSettings):
     # 100% трендовых входов (сигналы #400-#395), превращая трендовый контур
     # в нерабочий. Порог 18 — это минимальное движение, при котором ещё есть
     # направленный импульс (ниже — флэт).
-    TZ_MODE: str = "enforce"
+    TZ_MODE: str = "shadow"
     # Enforce не включается, пока не накоплено столько ОЦЕНОК (не сделок).
     # Порог, откалиброванный по трём точкам, — подгонка под другим именем.
     # Считать распределение: python scripts/tz_calibrate.py --export <jsonl>
@@ -363,7 +363,7 @@ class Settings(BaseSettings):
     # нейтральных, разрыв в обеих половинах 45 дней и в обе стороны. shadow —
     # вердикт в план, enforce — такой вход не открывается. Решает владелец.# 24.11: вооружён вместе с 
     # BLOCK_OPPOSED (см. ниже) — блокирует контр-импульс, не продолжение
-    MOMENTUM_GATE_MODE: str = "enforce"
+    MOMENTUM_GATE_MODE: str = "shadow"
     # (#momentum-opposed-2026-11-24) Гейт импульса развёрнут на КОНТР-сторону.
     # Прежняя премиса (#momentum-late-2026-09-12, 79 сделок −43.4) блокировала
     # ALIGNED — импульс ПО тренду. Свежая когорта её перевернула:
@@ -502,7 +502,7 @@ class Settings(BaseSettings):
     # у тренда TP1, у CRT — край диапазона (TP2 в режиме "range"). Сделки с
     # целью ближе стопа: тренд −0.24..−0.71R, CRT −0.59/−0.68R в обеих половинах.
     # off | shadow | enforce. См. services/target_geometry.py.
-    TARGET_GEOMETRY_GATE_MODE: str = "enforce"
+    TARGET_GEOMETRY_GATE_MODE: str = "shadow"
     TARGET_GEOMETRY_GATE_ENGINES: str = "trend,crt"
     TARGET_GEOMETRY_MIN_R: float = 1.0
     # (#stop-cap-2026-12-05) Стоп тренда не шире TP1/MIN_R вместо отказа.
@@ -2047,6 +2047,15 @@ class Settings(BaseSettings):
     DONCHIAN_ENABLED: bool = True
     DONCHIAN_AUTO_START: bool = True           # дефолт рантайм-флага при первом старте
     DONCHIAN_SYMBOLS: str = ""                 # пусто — OKX_SYMBOLS
+    # (#donchian-universe-2026-12-08) Расширение вселенной — решение владельца
+    # 08.12: ограничение числа символов искусственно, правило универсально.
+    # Список задан заранее (20 ликвидных свопов OKX вне исходных 15), до замера.
+    # Движок торгует их на бумаге отдельной группой «ext»: итог группы
+    # считается отдельно, а тест /analytics/donchian-universe меряет то же
+    # правило на их истории с заранее заданным вердиктом.
+    DONCHIAN_EXTRA_SYMBOLS: str = ("BNB/USDT,TRX/USDT,SUI/USDT,TON/USDT,NEAR/USDT,APT/USDT,ARB/USDT,"
+                                   "OP/USDT,ATOM/USDT,FIL/USDT,INJ/USDT,UNI/USDT,AAVE/USDT,ETC/USDT,"
+                                   "XLM/USDT,HBAR/USDT,ICP/USDT,TAO/USDT,WLD/USDT,ENA/USDT")
     DONCHIAN_SIDES: str = "long,short"
     DONCHIAN_ENTRY_N: int = 20                 # пробой канала N дней
     DONCHIAN_EXIT_N: int = 10                  # выход по каналу M дней против позиции

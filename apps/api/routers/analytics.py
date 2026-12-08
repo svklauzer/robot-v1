@@ -477,6 +477,18 @@ def analytics_donchian_filters(days: float = 3000.0, refresh: bool = False):
 
     return donchian_filters.start_or_get(days=min(max(days, 365.0), 4000.0), refresh=refresh)
 
+@router.get("/donchian-universe", dependencies=[Depends(require_owner_action)])
+def analytics_donchian_universe(days: float = 3000.0, refresh: bool = False):
+    """(#donchian-universe-2026-12-08) Дончиан 20/10 на 20 символах вне
+    исходных 15 (DONCHIAN_EXTRA_SYMBOLS): правило − контроль по половинам,
+    доля символов в плюсе, соседи; вердикт accept/reject/insufficient по
+    правилу, заданному заранее. В фоне; опрашивать без refresh. Ничего не
+    включает."""
+    from services import donchian_universe
+
+    return donchian_universe.start_or_get(days=min(max(days, 365.0), 4000.0), refresh=refresh)
+
+
 
 @router.get("/signal-entry", dependencies=[Depends(require_owner_action)])
 def analytics_signal_entry():

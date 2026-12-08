@@ -102,3 +102,36 @@ def test_max_leverage_skips_entry(eng, monkeypatch):
     e = de.DonchianEngine(FakeMarket({"A/USDT": daily}, {"A/USDT": 100.4}))
     out = e.tick(daily[-1][0] + D + 3_600_000)
     assert not out["opened"] and e.skipped[-1]["reason"] == "max_leverage"
+
+
+# ── расширение вселенной (#donchian-universe-2026-12-08) ────────────────────
+
+def test_symbols_are_base_plus_extra_without_duplicates(monkeypatch):
+    from core.config import settings
+    from services import donchian_engine as de
+
+    monkeypatch.setattr(settings, "DONCHIAN_SYMBOLS", "BTC/USDT,ETH/USDT", raising=False)
+    monkeypatch.setattr(settings, "DONCHIAN_EXTRA_SYMBOLS", "ETH/USDT, BNB/USDT ,SUI/USDT", raising=False)
+    assert de._symbols() == ["BTC/USDT", "ETH/USDT", "BNB/USDT", "SUI/USDT"]
+    assert de._group("ETH/USDT") == "base" and de._group("BNB/USDT") == "ext"
+
+
+def test_extra_universe_is_disjoint_from_base_by_default():
+    from core.config import Settings
+
+    cfg = Settings()
+    base = {s.strip() for s in cfg.OKX_SYMBOLS.split(",") if s.strip()}
+    extra = [s.strip() for s in cfg.DONCHIAN_EXTRA_SYMBOLS.split(",") if s.strip()]
+    assert len(extra) == len(set(extra)) and not (base & set(extra))
+
+
+def test_groups_are_tagged_and_reported_separately(monkeypatch):
+    from core.config import settings
+    from services import donchian_engine as de
+
+    monkeypatch.setattr(settings, "DONCHIAN_SYMBOLS", "BTC/USDT", raising=False)
+    monkeypatch.setattr(settings, "DONCHIAN_EXTRA_SYMBOLS", "SUI/USDT", raising=False)
+    closed = [{"r": 1.0, "group": "base"}, {"r": -0.5, "group": "ext"}, {"r": 2.0}]
+    out = de.DonchianEngine._by_group(closed)
+    assert out["base"]["closed"] == 2 and out["base"]["sum_r"] == 3.0
+    assert out["ext"]["closed"] == 1 and out["ext"]["wins"] == 0
