@@ -728,7 +728,7 @@ services:
       # (#maker-only-scalp-2026-12-04) скальп входит только лимитом;
       # лимит исполнен, только если рынок прошёл сквозь цену заявки.
       - key: MAKER_ONLY_ENTRY_REGIMES
-        value: "scalp"
+        value: "scalp,trend"
       - key: LIMIT_FILL_REQUIRE_TRADE_THROUGH
         value: "true"
       # (#band-per-engine-2026-12-04) полоса фиксации до TP1 — только CRT;

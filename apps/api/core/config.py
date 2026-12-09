@@ -691,7 +691,7 @@ class Settings(BaseSettings):
     # Сентябрь-октябрь, скальп: maker n=32 валовый +10.18, taker n=30 -10.54;
     # издержки maker 0.091% против taker 0.139% нотионала. Ожидание скальпа
     # меньше разницы в издержках, поэтому рыночный вход отнимает весь его edge.
-    MAKER_ONLY_ENTRY_REGIMES: str = "scalp"
+    MAKER_ONLY_ENTRY_REGIMES: str = "scalp,trend"
     # Лимит считается исполненным, только когда рынок прошёл СКВОЗЬ цену заявки
     # (лонг: цена < лимита). Касание не исполняет заявку в очереди, а бумага
     # книжила его как филл: maker-вход выглядел лучше, чем будет в live.
@@ -1777,8 +1777,8 @@ class Settings(BaseSettings):
     # Снижено 55→48 (#3): при RR>1.5 символ с винрейтом 48-55% прибылен,
     # карать его уменьшением размера незачем — это резало победителей.
     SYMBOL_PERF_REDUCE_MAX_WINRATE: float = 48.0
-    SYMBOL_PERF_COOLDOWN_STREAK: int = 3
-    SYMBOL_PERF_COOLDOWN_STOPS: int = 3
+    SYMBOL_PERF_COOLDOWN_STREAK: int = 2
+    SYMBOL_PERF_COOLDOWN_STOPS: int = 2
     SYMBOL_PERF_COOLDOWN_FAILED_SETUPS: int = 2
     # (#no-noise-guard-2026-07-27) 0.65 → 1.0. Резать размер на 35% после ОДНОГО
     # стопа — это не управление риском, а суеверие: один исход не несёт
