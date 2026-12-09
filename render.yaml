@@ -279,7 +279,7 @@ services:
       # ── TREND ENGINE (Настройка на забор движения + защита от шума) ───────
       # 1. Запрещаем входы по тренду, если цена улетела далеко от опоры (KAMA/EMA)
       - key: TREND_TRIGGER_MODE
-        value: "shadow"
+        value: "enforce"
       - key: TREND_MAX_EXTENSION_ATR
         value: "1.8"
       - key: TZ_ADX_MIN
@@ -287,7 +287,7 @@ services:
       - key: TZ_STOCH_ZONE
         value: "35.0"
       - key: TZ_MODE
-        value: shadow
+        value: "shadow"
       # (#tz-enforce-adx-rising-2026-09-03) Добавлено adx_rising — беспороговое
       # семейство «ADX растёт» (отдельно от некалиброванного порога TZ_ADX_MIN,
       # который остаётся в тени). Вход в УЖЕ ЗАТУХАЮЩИЙ тренд был источником
@@ -520,7 +520,7 @@ services:
       # (#target-geometry-2026-12-04) первая структурная цель не ближе стопа:
       # тренд — TP1, CRT — край диапазона. off | shadow | enforce
       - key: TARGET_GEOMETRY_GATE_MODE
-        value: "shadow"
+        value: "enforce"
       - key: TARGET_GEOMETRY_GATE_ENGINES
         value: "trend,crt"
       - key: TARGET_GEOMETRY_MIN_R
@@ -528,7 +528,7 @@ services:
       # (#stop-cap-2026-12-05) стоп тренда не шире TP1 вместо отказа;
       # включать после /analytics/stop-width-market (обе половины в плюс)
       - key: TREND_STOP_CAP_MODE
-        value: "off"
+        value: "enforce"
       # (#donchian-engine-2026-12-07) Дончиан 20/10 на дневках — бумажная книга.
       # Риск 2 % на сделку и обе стороны — решение владельца 07.12 (бэктест:
       # ~90 %/год, просадка −77 %; перед live пересмотреть).

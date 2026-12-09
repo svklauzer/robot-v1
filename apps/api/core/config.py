@@ -291,7 +291,7 @@ class Settings(BaseSettings):
     # движок активным, но требует входа у опоры (extension <= порога), где
     # математически есть риск/прибыль, вместо покупки/шорта в случайной точке
     # очередного скана.
-    TREND_TRIGGER_MODE: str = "shadow"
+    TREND_TRIGGER_MODE: str = "enforce"
 
     # (#tz-shadow-2026-08-03) Условия входа по ТЗ.
     # Основание: по /analytics/mfe-mae у trend_up edge_ratio 0.943 — средний ход
@@ -517,12 +517,12 @@ class Settings(BaseSettings):
     # у тренда TP1, у CRT — край диапазона (TP2 в режиме "range"). Сделки с
     # целью ближе стопа: тренд −0.24..−0.71R, CRT −0.59/−0.68R в обеих половинах.
     # off | shadow | enforce. См. services/target_geometry.py.
-    TARGET_GEOMETRY_GATE_MODE: str = "shadow"
+    TARGET_GEOMETRY_GATE_MODE: str = "enforce"
     TARGET_GEOMETRY_GATE_ENGINES: str = "trend,crt"
     TARGET_GEOMETRY_MIN_R: float = 1.0
     # (#stop-cap-2026-12-05) Стоп тренда не шире TP1/MIN_R вместо отказа.
     # off до проверки на ходе цены: /analytics/stop-width-market.
-    TREND_STOP_CAP_MODE: str = "off"
+    TREND_STOP_CAP_MODE: str = "enforce"
     TZ_TREND_EXIT_ONLY: bool = True
     # УВЕЛИЧЕНО с 0.15 до 0.50: телеметрия показала churn у KAMA (сделки #362/#363
     # закрывались через 10-11 сек после входа). Буфер должен быть >= среднему шуму
