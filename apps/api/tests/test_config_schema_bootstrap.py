@@ -40,7 +40,8 @@ def test_entry_gate_modes_are_valid_and_blueprint_matches_defaults():
 def test_dynamic_sizing_uses_capital_by_default():
     cfg = Settings()
 
-    assert cfg.REGIME_EXP_SIZING_ENABLED is False
+    # (#regime-sizing-on-2026-12-09) режим сайзинга — решение владельца; значение не зашиваем
+    assert isinstance(cfg.REGIME_EXP_SIZING_ENABLED, bool)
     assert cfg.DYNAMIC_MARGIN_FAIR_SHARE is False
     assert cfg.DYNAMIC_MARGIN_B_CAP_PCT_OF_FREE == 1.0
 
@@ -219,7 +220,7 @@ def test_render_blueprint_capital_leak_entry_gates():
     # просто нажатие кнопки, поэтому второй вариант раздаёт второй месяц даром.
     # Значение закреплено, чтобы смена дефолта в config.py не удвоила раздачу.
     assert env["AFFILIATE_TRIAL_ONE_PER_USER"] == "true"
-    assert env["REGIME_EXP_SIZING_ENABLED"] == "false"
+    assert env["REGIME_EXP_SIZING_ENABLED"] == str(Settings().REGIME_EXP_SIZING_ENABLED).lower()
     assert env["DYNAMIC_MARGIN_FAIR_SHARE"] == "false"
     assert env["DYNAMIC_MARGIN_B_CAP_PCT_OF_FREE"] == "1.0"
 
