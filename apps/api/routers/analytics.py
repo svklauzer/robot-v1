@@ -453,14 +453,21 @@ def analytics_engine_diagnosis(engine: str = "scalp"):
 
 
 @router.get("/htf-trend-test", dependencies=[Depends(require_owner_action)])
-def analytics_htf_trend_test(days: float = 3000.0, refresh: bool = False):
+def analytics_htf_trend_test(days: float = 3000.0, refresh: bool = False, mode: str = "systems"):
     """(#htf-trend-test-2026-12-07) Тренд на старших таймфреймах: пробой
     канала Дончиана (1d) и пересечение EMA (4h) — правило задано заранее,
     стоп 2 ATR, выход по каналу/пересечению или трейл 3 ATR, издержки и funding;
     контроль — случайный вход той же стороны. В фоне; повторяй до status=done.
-    Ничего не включает."""
+    Ничего не включает.
+
+    mode=trades (#htf-trade-alignment-2026-12-10): сделки самого робота против
+    старшего режима на момент сигнала — дневной Дончиан 20/10 (основной),
+    справочно середина 20-дневного канала и EMA20/100 на 4h; вердикт по
+    правилу, записанному в services/htf_trend_test.py до замера."""
     from services import htf_trend_test
 
+    if str(mode).lower() == "trades":
+        return htf_trend_test.trades_start_or_get(refresh=refresh)
     return htf_trend_test.start_or_get(days=min(max(days, 365.0), 4000.0), refresh=refresh)
 
 

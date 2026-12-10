@@ -345,3 +345,257 @@ def start_or_get(days: float = 3000.0, symbols: list[str] | None = None, refresh
     threading.Thread(target=_worker, args=(days, syms), daemon=True).start()
     return {"status": "computing", "progress": "0",
             "note": "качаются дневки и 4h за годы; повтори запрос через несколько минут"}
+
+
+# ── сделки робота против старшего режима (#htf-trade-alignment-2026-12-10) ──
+#
+# Вопрос владельца 10.12: «если по старшему ТФ тренд вниз — зачем входить?».
+# Разбор 1430 закрытых: с 05.09 ни одна трендовая сделка не шла против 4h
+# (setup_quality.trend_alignment 30/40/50, штрафа за 4h против нет ни у одной),
+# а лонги тренда при 4h, 1h и 15m вверх дали −0.24R на сделку (n=102). Значит,
+# 4h уже стоит и лонги не спас; дневку детектор режима не видит вовсе.
+#
+# Замер берёт сделки самого робота из базы и смотрит, какой был старший режим
+# на момент сигнала — только по свечам, закрытым ДО сигнала.
+#
+# Правило задано ДО замера:
+#   основной режим — d1_donchian: состояние того же Дончиана 20/10 на 1d, что у
+#     движка Дончиана (SYSTEMS["donchian"]["primary"]): закрытие выше максимума
+#     20 прошлых дней → up, ниже минимума → down; у up закрытие ниже минимума 10
+#     прошлых дней → flat, у down выше максимума 10 → flat;
+#   справочно — d1_mid (закрытие выше/ниже середины 20-дневного канала) и h4_ema
+#     (EMA20 выше/ниже EMA100 на 4h, как основной ema_cross).
+#   С режимом: лонг при up, шорт при down; против — наоборот; flat отдельно.
+#   Вердикт по движку только для основного режима:
+#     confirmed — разница «с режимом − против» по R на сделку > 0 с 95%-ДИ выше
+#       нуля, И > 0 отдельно у лонгов и у шортов, И > 0 в обеих хронологических
+#       половинах сделок движка;
+#     side_or_period_only — ДИ выше нуля, но у одной стороны или в одной половине
+#       разница ≤ 0: это рынок или период, а не логика;
+#     not_confirmed — иначе;
+#     insufficient — в любой из нужных клеток меньше ALIGN_MIN_CELL сделок.
+#
+# Ничего не включает и не меняет — только замер.
+
+ALIGN_PRIMARY = "d1_donchian"
+ALIGN_DEFS = ("d1_donchian", "d1_mid", "h4_ema")
+ALIGN_MIN_CELL = 10
+_DAY_MS = 86_400_000
+_H4_MS = 14_400_000
+
+
+def regime_series(cs: list, kind: str) -> list[tuple[int, str]]:
+    """[(время закрытия бара, режим)] по закрытым барам; режим up / down / flat."""
+    out: list[tuple[int, str]] = []
+    if kind == "h4_ema":
+        fast, slow = SYSTEMS["ema_cross"]["primary"]
+        closes = [float(c[4]) for c in cs]
+        f, s = ema(closes, fast), ema(closes, slow)
+        for i, c in enumerate(cs):
+            if f[i] is None or s[i] is None:
+                continue
+            out.append((int(c[0]) + _H4_MS, "up" if f[i] > s[i] else "down"))
+        return out
+    entry_n, exit_n = SYSTEMS["donchian"]["primary"]
+    state = "flat"
+    for i in range(entry_n, len(cs)):
+        hi = max(float(c[2]) for c in cs[i - entry_n:i])
+        lo = min(float(c[3]) for c in cs[i - entry_n:i])
+        cl = float(cs[i][4])
+        if kind == "d1_mid":
+            reg = "up" if cl > (hi + lo) / 2 else "down"
+        else:
+            if cl > hi:
+                state = "up"
+            elif cl < lo:
+                state = "down"
+            elif state == "up" and cl < min(float(c[3]) for c in cs[i - exit_n:i]):
+                state = "flat"
+            elif state == "down" and cl > max(float(c[2]) for c in cs[i - exit_n:i]):
+                state = "flat"
+            reg = state
+        out.append((int(cs[i][0]) + _DAY_MS, reg))
+    return out
+
+
+def regime_at(series: list[tuple[int, str]], ts_ms: int) -> str | None:
+    """Режим по последнему бару, закрытому не позже ts_ms; None — истории нет."""
+    import bisect
+
+    idx = bisect.bisect_right([t for t, _ in series], int(ts_ms)) - 1
+    return series[idx][1] if idx >= 0 else None
+
+
+def alignment(side: str, regime: str | None) -> str:
+    if regime is None:
+        return "unknown"
+    if regime == "flat":
+        return "flat"
+    with_ = (side == "long" and regime == "up") or (side == "short" and regime == "down")
+    return "with" if with_ else "against"
+
+
+def _rstats(rows: list[dict]) -> dict:
+    if not rows:
+        return {"n": 0}
+    r = [t["r"] for t in rows]
+    return {"n": len(r), "avg_r": round(sum(r) / len(r), 3),
+            "avg_gross_r": round(sum(t["gross_r"] for t in rows) / len(rows), 3),
+            "win_share": round(sum(1 for x in r if x > 0) / len(r), 3),
+            "sum_r": round(sum(r), 2)}
+
+
+def _diff(a: list[dict], b: list[dict]) -> dict:
+    """Разница средних R (a − b) и её 95%-ДИ (нормальное приближение)."""
+    if len(a) < 2 or len(b) < 2:
+        return {"n_a": len(a), "n_b": len(b), "diff": None}
+    ra, rb = [t["r"] for t in a], [t["r"] for t in b]
+    d = statistics.fmean(ra) - statistics.fmean(rb)
+    se = (statistics.variance(ra) / len(ra) + statistics.variance(rb) / len(rb)) ** 0.5
+    return {"n_a": len(a), "n_b": len(b), "diff": round(d, 3),
+            "ci95": [round(d - 1.96 * se, 3), round(d + 1.96 * se, 3)]}
+
+
+def _verdict(rows: list[dict], d: str, cut: int) -> dict:
+    def pick(sub, a):
+        return [t for t in sub if t["align"].get(d) == a]
+
+    pooled = _diff(pick(rows, "with"), pick(rows, "against"))
+    sides = {s: _diff(pick([t for t in rows if t["side"] == s], "with"),
+                      pick([t for t in rows if t["side"] == s], "against")) for s in ("long", "short")}
+    halves = [_diff(pick(h, "with"), pick(h, "against"))
+              for h in ([t for t in rows if t["ts"] < cut], [t for t in rows if t["ts"] >= cut])]
+    cells = [pooled] + list(sides.values()) + halves
+    if any(min(c["n_a"], c["n_b"]) < ALIGN_MIN_CELL for c in cells):
+        verdict = "insufficient"
+    elif pooled["ci95"][0] > 0 and all(c["diff"] > 0 for c in list(sides.values()) + halves):
+        verdict = "confirmed"
+    elif pooled["ci95"][0] > 0:
+        verdict = "side_or_period_only"
+    else:
+        verdict = "not_confirmed"
+    return {"verdict": verdict, "with_minus_against": pooled, "by_side": sides, "halves": halves}
+
+
+def alignment_report(trades: list[dict]) -> dict:
+    """Сводка по движкам: R по клеткам сторона × выравнивание и вердикт.
+
+    trades: {id, sym, side, engine, ts, r, gross_r, align: {определение: with/against/flat/unknown}}.
+    """
+    engines = sorted({t["engine"] for t in trades})
+    out: dict = {"n_trades": len(trades), "primary": ALIGN_PRIMARY, "min_cell": ALIGN_MIN_CELL,
+                 "engines": {}}
+    for eng in engines + ["all"]:
+        rows = trades if eng == "all" else [t for t in trades if t["engine"] == eng]
+        if not rows:
+            continue
+        ts = sorted(t["ts"] for t in rows)
+        cut = ts[len(ts) // 2]
+        e: dict = {"n": len(rows), "halves_cut_ts": cut}
+        for d in ALIGN_DEFS:
+            cells = {}
+            for side in ("long", "short", "both"):
+                for a in ("with", "against", "flat", "unknown"):
+                    sub = [t for t in rows if (side == "both" or t["side"] == side) and t["align"].get(d) == a]
+                    if sub:
+                        cells[f"{side}.{a}"] = _rstats(sub)
+            block = {"cells": cells, **_verdict(rows, d, cut)}
+            if d != ALIGN_PRIMARY:
+                block["verdict"] = "reference_only"
+            kept = [t for t in rows if t["align"].get(d) == "with"]
+            dropped = [t for t in rows if t["align"].get(d) in ("against", "flat")]
+            block["if_only_with"] = {"kept": _rstats(kept), "dropped": _rstats(dropped)}
+            e[d] = block
+        out["engines"][eng] = e
+    return out
+
+
+def _closed_trades(db) -> list[dict]:
+    from models.signal import Signal
+    from services.exposure_guard import ExposureGuard
+
+    rows = []
+    for s in db.query(Signal).filter(Signal.status == "closed").all():
+        try:
+            risk = abs(float(s.net_pnl_stop or 0.0))
+            net = float(s.closed_net_pnl)
+        except (TypeError, ValueError):
+            continue
+        if risk <= 0 or s.created_at is None:
+            continue
+        plan = s.plan_json if isinstance(s.plan_json, dict) else {}
+        regime = str(plan.get("regime") or ("scalp" if plan.get("trade_mode") == "scalp" else ""))
+        created = s.created_at
+        if created.tzinfo is None:
+            created = created.replace(tzinfo=timezone.utc)
+        rows.append({"id": s.id, "sym": s.symbol, "side": str(s.side or "").lower(),
+                     "engine": ExposureGuard.engine_of_regime(regime), "ts": int(created.timestamp() * 1000),
+                     "r": net / risk, "gross_r": (net + float(s.closed_total_cost or 0.0)) / risk})
+    return rows
+
+
+_ALIGN_STATE: dict = {"status": "idle"}
+
+
+def _align_worker() -> None:
+    from core.db import SessionLocal
+    from services import candle_store
+
+    try:
+        db = SessionLocal()
+        try:
+            trades = _closed_trades(db)
+        finally:
+            db.close()
+        if not trades:
+            raise RuntimeError("closed trades with planned risk not found")
+        now = int(time.time() * 1000)
+        # прогрев: 20 дневок канала и EMA100 на 4h (~17 дней) до первой сделки
+        days = min(4000.0, (now - min(t["ts"] for t in trades)) / _DAY_MS + 60.0)
+        syms = sorted({t["sym"] for t in trades})
+        series, errors = {}, {}
+        for idx, sym in enumerate(syms):
+            with _LOCK:
+                _ALIGN_STATE["progress"] = f"{idx}/{len(syms)} {sym}"
+            try:
+                d1 = candle_store.get(sym, tf="1d", days=days, max_pages=50)
+                h4 = candle_store.get(sym, tf="4h", days=days, max_pages=300)
+            except Exception as exc:  # noqa: BLE001
+                errors[sym] = str(exc)[:200]
+                continue
+            series[sym] = {"d1_donchian": regime_series(d1, "d1_donchian"),
+                           "d1_mid": regime_series(d1, "d1_mid"),
+                           "h4_ema": regime_series(h4, "h4_ema")}
+            candle_store.forget(sym, "1d")
+            candle_store.forget(sym, "4h")
+        for t in trades:
+            s = series.get(t["sym"]) or {}
+            t["align"] = {d: alignment(t["side"], regime_at(s.get(d) or [], t["ts"])) for d in ALIGN_DEFS}
+        report = alignment_report(trades)
+        report.update({"symbols_with_candles": len(series), "errors": errors, "days_loaded": round(days, 1)})
+        with _LOCK:
+            _ALIGN_STATE.update({"status": "done", "result": report, "finished_at": time.time()})
+    except Exception as exc:  # noqa: BLE001
+        with _LOCK:
+            _ALIGN_STATE.update({"status": "error", "error": str(exc)[:500]})
+
+
+def trades_start_or_get(refresh: bool = False) -> dict:
+    """Фоновый замер выравнивания сделок робота; опрашивать до status=done."""
+    with _LOCK:
+        st = dict(_ALIGN_STATE)
+        if st.get("status") == "running":
+            return {"status": "computing", "mode": "trades", "progress": st.get("progress"),
+                    "elapsed_sec": round(time.time() - float(st.get("started_at") or time.time()))}
+        fresh = time.time() - float(st.get("finished_at") or 0) < 600
+        if st.get("status") == "done" and (not refresh or fresh):
+            return {"status": "done", "mode": "trades", **st["result"]}
+        if st.get("status") == "error" and not refresh:
+            _ALIGN_STATE["status"] = "idle"
+            return {"status": "error", "mode": "trades", "error": st.get("error"),
+                    "note": "повтори запрос — перезапуск"}
+        _ALIGN_STATE.clear()
+        _ALIGN_STATE.update({"status": "running", "started_at": time.time(), "progress": "0"})
+    threading.Thread(target=_align_worker, daemon=True).start()
+    return {"status": "computing", "mode": "trades", "progress": "0",
+            "note": "качаются дневки и 4h по символам сделок; повтори запрос через пару минут"}
