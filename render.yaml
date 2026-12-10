@@ -525,6 +525,10 @@ services:
         value: "trend,crt"
       - key: TARGET_GEOMETRY_MIN_R
         value: "1.0"
+      # (#stop-floor-final-2026-12-10) пол LEVELS_MIN_STOP_PCT на финальный стоп тренда
+      # (после сдвига входа и cap). Сначала тень: в плане stop_floor.would_apply.
+      - key: TARGET_GEOMETRY_STOP_FLOOR_MODE
+        value: "shadow"
       # (#stop-cap-2026-12-05) стоп тренда не шире TP1 вместо отказа;
       # включать после /analytics/stop-width-market (обе половины в плюс)
       - key: TREND_STOP_CAP_MODE

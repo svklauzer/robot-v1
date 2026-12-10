@@ -507,10 +507,16 @@ class RobotLoop:
             # проверки на ходе цены (/analytics/stop-width-market)
             from services import target_geometry as _tg_cap
 
-            _stop_cap = _tg_cap.cap_stop(side=result.action, entry=entry_price, stop=stop,
-                                         tp1=tp1, regime=str(result.regime or ""))
-            if _stop_cap.get("applied"):
-                stop = float(self._round_price(symbol, float(_stop_cap["stop"])))
+            # Цепочка cap → снап к тику (к входу) → пол — одна функция для основного
+            # пути и пред-прохода (#stop-chain-2026-12-10).
+            _chain = _tg_cap.finalize_stop(
+                side=result.action, entry=entry_price, stop=stop, tp1=tp1,
+                regime=str(result.regime or ""),
+                round_fn=lambda _p: self._round_price(symbol, _p),
+            )
+            _stop_cap = _chain["stop_cap"]
+            _stop_floor = _chain["stop_floor"]
+            stop = float(_chain["stop"])
 
             # (#market-path-2026-12-04) TP2 — не дальше уровня, который рынок
             # даёт: выбирается по ходу цены после похожих входов (свечи до
@@ -545,7 +551,11 @@ class RobotLoop:
                     decision="target_below_stop" if _geo["blocks"] else "target_below_stop_shadow",
                     action=result.action,
                     payload={"regime": result.regime, "entry": entry_price, "stop": stop,
-                             "tp1": tp1, "tp2": tp2, "geometry": _geo},
+                             "tp1": tp1, "tp2": tp2, "geometry": _geo,
+                             "stop_cap": _stop_cap, "stop_floor": _stop_floor,
+                             "target_r_raw": _tg.raw_target_r(
+                                 side=result.action, entry=entry_price, stop=stop,
+                                 tp1=tp1, tp2=tp2, regime=str(result.regime or ""))},
                 )
                 if _geo["blocks"]:
                     db.flush()
@@ -1585,6 +1595,7 @@ class RobotLoop:
                     # а траектория по свечам меряется в R исходного стопа
                     "initial_stop": stop,
                     "stop_cap": _stop_cap,
+                    "stop_floor": _stop_floor,
                     # (#momentum-late-2026-09-12) Вердикт гейта импульса — и в тени.
                     "momentum_gate": _momentum,
                     # (#expectancy-2026-07-27) ПРИЧИНА ВХОДА. Раньше не писалась
@@ -1802,10 +1813,11 @@ class RobotLoop:
             # иначе пред-проход делит бюджет на кандидатов, которых публикация отвергнет
             from services import target_geometry as _tg
 
-            _cap = _tg.cap_stop(side=result.action, entry=entry_price, stop=stop,
-                                tp1=tp1, regime=str(result.regime or ""))
-            if _cap.get("applied"):
-                stop = float(_cap["stop"])
+            stop = float(_tg.finalize_stop(
+                side=result.action, entry=entry_price, stop=stop, tp1=tp1,
+                regime=str(result.regime or ""),
+                round_fn=lambda _p: self._round_price(symbol, _p),
+            )["stop"])
             _geo = _tg.evaluate(side=result.action, entry=entry_price, stop=stop,
                                 tp1=tp1, tp2=tp2, regime=str(result.regime or ""))
             if _geo is not None and _geo.get("blocks"):

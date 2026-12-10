@@ -14,6 +14,7 @@ _MODE_CHOICES: dict[str, frozenset[str]] = {
     "TREND_STOP_CAP_MODE": frozenset({"off", "shadow", "enforce"}),
     "GRID_V2_MODE": frozenset({"neutral", "long", "short"}),
     "TARGET_GEOMETRY_GATE_MODE": frozenset({"off", "shadow", "enforce"}),
+    "TARGET_GEOMETRY_STOP_FLOOR_MODE": frozenset({"off", "shadow", "enforce"}),
     "ML_MODE": frozenset({"off", "shadow", "advisory", "full_auto"}),
 }
 
@@ -520,6 +521,9 @@ class Settings(BaseSettings):
     TARGET_GEOMETRY_GATE_MODE: str = "enforce"
     TARGET_GEOMETRY_GATE_ENGINES: str = "trend,crt"
     TARGET_GEOMETRY_MIN_R: float = 1.0
+    # (#stop-floor-final-2026-12-10) пол LEVELS_MIN_STOP_PCT на финальный стоп тренда —
+    # после сдвига входа к VWAP/стене и после cap. off | shadow | enforce
+    TARGET_GEOMETRY_STOP_FLOOR_MODE: str = "shadow"
     # (#stop-cap-2026-12-05) Стоп тренда не шире TP1/MIN_R вместо отказа.
     # off до проверки на ходе цены: /analytics/stop-width-market.
     TREND_STOP_CAP_MODE: str = "off"

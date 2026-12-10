@@ -115,3 +115,134 @@ def cap_stop(*, side: str, entry: float, stop: float, tp1: float,
     if mode == "enforce":
         out.update({"applied": True, "stop": new_stop})
     return out
+
+
+def snap_stop(*, side: str, entry: float, stop: float, round_fn,
+              toward_entry: bool = True) -> float:
+    """Стоп в сетку цен биржи так, чтобы округление не меняло риск в худшую сторону.
+
+    Округление «к ближайшему» (``price_to_precision``) уносит стоп после cap
+    на тик от входа ровно в половине случаев: риск становится чуть больше
+    reward/min_r, ``target_r`` = 0.99… < 1.0 и гейт отвергает план, который
+    cap только что построил как «ровно 1R» (#stop-snap-2026-12-10). На дешёвых
+    символах (тик 0.02–0.08 % цены) это не «0.9999», а до 25–50 % кандидатов.
+
+    ``toward_entry=True`` — стоп не дальше исходного (cap: сохраняет ≥ min_r),
+    ``False`` — не ближе исходного (пол: сохраняет ≥ floor). Шаг тика не
+    известен вызывающему, поэтому стоп сдвигается на удваивающуюся малую
+    величину, пока ``round_fn`` не вернёт цену на нужной стороне. Если так не
+    вышло (грубый тик, риск схлопнулся к входу), возвращается обычное округление.
+    """
+    try:
+        entry, stop = float(entry), float(stop)
+    except (TypeError, ValueError):
+        return stop
+    is_long = str(side).lower() in ("long", "buy")
+    # long: стоп ниже входа; «к входу» = вверх. short — наоборот.
+    sign = (1.0 if is_long else -1.0) * (1.0 if toward_entry else -1.0)
+
+    def _ok(price: float) -> bool:
+        if price <= 0 or (is_long and price >= entry) or (not is_long and price <= entry):
+            return False  # стоп обязан остаться по свою сторону от входа
+        return (price - stop) * sign >= 0.0
+
+    try:
+        nearest = float(round_fn(stop))
+    except Exception:  # noqa: BLE001
+        return stop
+    if _ok(nearest):
+        return nearest
+    step = max(abs(entry), 1e-12) * 1e-9
+    for _ in range(48):
+        try:
+            cand = float(round_fn(stop + sign * step))
+        except Exception:  # noqa: BLE001
+            return nearest
+        if _ok(cand):
+            return cand
+        step *= 2.0
+    return nearest
+
+
+def stop_floor(*, side: str, entry: float, stop: float, regime: str | None,
+               round_fn=None) -> dict:
+    """Пол на ФИНАЛЬНЫЙ стоп (#stop-floor-final-2026-12-10).
+
+    Пол ``LEVELS_MIN_STOP_PCT`` применяется при построении уровней, а после
+    этого стоп меняют: вход сдвигается к VWAP/стене (entry_zone), cap подтягивает
+    стоп к TP1. Итоговое расстояние может оказаться уже пола (ADA #1532, SOL
+    #1507), а размер позиции считается от него — узкий стоп раздувает qty.
+    Тот же пол, что уже есть в конфиге, но на выходе, а не на входе цепочки.
+    Только тренд (как и cap); скальп/range не трогаем.
+    """
+    mode = str(getattr(settings, "TARGET_GEOMETRY_STOP_FLOOR_MODE", "shadow") or "shadow").lower()
+    out = {"mode": mode, "applied": False, "stop": stop}
+    if mode not in ("shadow", "enforce") or _engine(regime) != "trend":
+        return out
+    try:
+        entry, stop = float(entry), float(stop)
+        floor_pct = float(getattr(settings, "LEVELS_MIN_STOP_PCT", 0.0))
+    except (TypeError, ValueError):
+        return out
+    if entry <= 0 or floor_pct <= 0:
+        return out
+    is_long = str(side).lower() in ("long", "buy")
+    risk = abs(entry - stop)
+    # стоп не по свою сторону входа — не наша ошибка, другие гейты это ловят
+    if risk <= 0 or (is_long and stop >= entry) or (not is_long and stop <= entry):
+        return out
+    pct = risk / entry * 100.0
+    if pct >= floor_pct:
+        return out
+    new_risk = entry * floor_pct / 100.0
+    new_stop = entry - new_risk if is_long else entry + new_risk
+    if round_fn is not None:
+        new_stop = snap_stop(side=side, entry=entry, stop=new_stop, round_fn=round_fn,
+                             toward_entry=False)
+    out.update({"would_apply": True, "stop_pct_before": round(pct, 4),
+                "stop_pct_after": round(abs(entry - new_stop) / entry * 100.0, 4),
+                "floor_pct": floor_pct, "stop_floored": new_stop})
+    if mode == "enforce":
+        out.update({"applied": True, "stop": new_stop})
+    return out
+
+
+def finalize_stop(*, side: str, entry: float, stop: float, tp1: float,
+                  regime: str | None, round_fn=None) -> dict:
+    """Одна цепочка «cap → снап к сетке → пол» для основного пути и пред-прохода.
+
+    Раньше пред-проход считал cap отдельно и без округления, а основной путь —
+    с ним: пред-проход пропускал кандидатов, которых публикация отвергала, и
+    наоборот (#stop-chain-2026-12-10). Теперь оба вызывают эту функцию.
+    """
+    cap = cap_stop(side=side, entry=entry, stop=stop, tp1=tp1, regime=regime)
+    cur = float(stop)
+    if cap.get("applied"):
+        cur = float(cap["stop"])
+        if round_fn is not None:
+            cur = snap_stop(side=side, entry=entry, stop=cur, round_fn=round_fn,
+                            toward_entry=True)
+    floor = stop_floor(side=side, entry=entry, stop=cur, regime=regime, round_fn=round_fn)
+    if floor.get("applied"):
+        cur = float(floor["stop"])
+    return {"stop": cur, "stop_cap": cap, "stop_floor": floor}
+
+
+def raw_target_r(*, side: str, entry: float, stop: float, tp1: float, tp2: float,
+                 regime: str | None) -> float | None:
+    """target_r без округления до 4 знаков — для записи отказа: 0.99996 и 0.3
+    в payload выглядят как «0.9999» и «0.3», а это разные причины."""
+    try:
+        engine = _engine(regime)
+        if engine not in _TARGET_LEG:
+            return None
+        entry, stop, tp1, tp2 = float(entry), float(stop), float(tp1), float(tp2)
+        risk = abs(entry - stop)
+        if entry <= 0 or risk <= 0:
+            return None
+        target = tp1 if _TARGET_LEG[engine] == "tp1" else tp2
+        is_long = str(side).lower() in ("long", "buy")
+        reward = (target - entry) if is_long else (entry - target)
+        return reward / risk
+    except Exception:  # noqa: BLE001
+        return None
