@@ -193,9 +193,29 @@ def test_test_run_writes_verdicts_per_group_and_variant_into_the_book(cfg, monke
     book = de.get_book("4h")
     v = book.validation["base"]["none"]
     assert v["verdict"] in ("accept", "reject", "insufficient") and v["rule"] == de.rule_params()
+    assert v["symbols"] == ["A/USDT", "B/USDT"] and res["verdicts"]["ext"]["none"]["symbols"] == ["C/USDT"]
     # 2 символа в группе — меньше порога: вердикт «недостаточно», денег нет
     assert v["verdict"] == "insufficient" and dl.validated_groups(book) == []
     assert tt.start_or_get("4h")["status"] == "done"
+
+
+def test_young_coin_history_is_found_by_shrinking_the_window(monkeypatch):
+    """(#tf-test-young-coins-2026-12-10) Биржа отдаёт пустую первую страницу,
+    если окно начинается до листинга. Окно сжимается до истории — как в
+    прежних замерах, до 120 дней; прежде D1 останавливался на 900 днях, и
+    HYPE, PI, ZEC, CHIP, ENA выпадали с «0 баров»."""
+    from services import candle_store
+
+    asked: list = []
+
+    def fake_get(sym, *, tf, days, max_pages, **_kw):
+        asked.append(days)
+        return _walk(int(days), 11) if days <= 400 else []
+
+    monkeypatch.setattr(candle_store, "get", fake_get)
+    monkeypatch.setattr(candle_store, "forget", lambda *a, **k: None)
+    cs = tt._load("YOUNG/USDT", "1d", 3000.0)
+    assert cs and asked[-1] <= 400 and min(asked) >= 120
 
 
 def test_endpoint_rejects_unknown_timeframes():

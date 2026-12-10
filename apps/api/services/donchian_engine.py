@@ -695,12 +695,14 @@ class DonchianBook:
                 raise RuntimeError("ордер выхода не исполнился — повтор при следующей проверке")
             return rec
 
-    def record_validation(self, group: str, variant: str, verdict: dict) -> None:
-        """Вердикт проверки ячейки (таймфрейм, группа, вариант) — из donchian_tf_test."""
+    def record_validation(self, group: str, variant: str, verdict: dict,
+                          symbols: list[str] | None = None) -> None:
+        """Вердикт проверки ячейки (таймфрейм, группа, вариант) — из donchian_tf_test.
+        `symbols` — на каких символах он измерен: выше бумаги идут только они."""
         with _LOCK:
             self.validation.setdefault(group, {})[variant] = {
                 "verdict": verdict.get("verdict"), "rule": rule_params(), "at": _now_iso(),
-                "checks": verdict.get("checks")}
+                "checks": verdict.get("checks"), "symbols": sorted(symbols or [])}
             self._save()
 
     # ── снимок ──────────────────────────────────────────────────────────────

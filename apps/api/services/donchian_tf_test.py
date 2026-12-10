@@ -18,8 +18,9 @@ M5 — и с фильтрами из таблицы владельца там, �
     правило − контроль ≥ +0.20R в обеих половинах; средний R > 0 в обеих;
     ≥60% символов в плюсе; соседи выше контроля.
 
-Вердикт пишется в книгу таймфрейма и решает, какие ячейки (таймфрейм,
-группа, вариант) могут идти в деньги (services/donchian_live.py). Отбирать
+Вердикт пишется в книгу таймфрейма вместе со списком символов, на которых
+он измерен, и решает, какие ячейки (таймфрейм, группа, вариант) могут идти
+в деньги (services/donchian_live.py): выше бумаги — только эти символы. Отбирать
 из группы «лучшие символы» по этому же замеру нельзя — это подгонка. Чем
 больше вариантов, тем выше шанс случайного accept: поэтому их три на
 таймфрейм, заданы таблицей, а не перебором.
@@ -153,11 +154,18 @@ def _groups() -> dict[str, list[str]]:
 
 
 def _load(sym: str, tf: str, days: float) -> list:
+    """История символа. Монета моложе окна: первая страница биржи пустая и
+    пейджер стоит — окно сокращается на 20%, пока не дойдёт до истории; как в
+    htf_trend_test/donchian_universe — до 120 дней (у M15/M5 окно и так
+    короче). (#tf-test-young-coins-2026-12-10) Прежде сжатие останавливалось
+    на 30% окна (900 дней у D1), и монеты моложе — HYPE, PI, ZEC, CHIP, ENA —
+    выпадали из замера с «0 баров»."""
     from services import candle_store
 
     bars_per_day = E.DAY_MS / E.TF_MS[tf]
     d, cs = days, []
-    while d >= days * 0.3:
+    floor = min(120.0, days * 0.3)
+    while d >= floor:
         need = d * bars_per_day
         cs = candle_store.get(sym, tf=tf, days=d, max_pages=int(need / 100) + 20)
         if len(cs) >= need * 0.5:
@@ -202,9 +210,11 @@ def _worker(tf: str) -> None:
                 cell = {p: acc.get((group, variant, p), []) for p in PARAMS}
                 res = cell_result(cell, spans.get(group, {}), tf)
                 v = U.verdict(res)
-                verdicts.setdefault(group, {})[variant] = {"verdict": v, "summary": _brief(res)}
+                covered = sorted(spans.get(group, {}))
+                verdicts.setdefault(group, {})[variant] = {"verdict": v, "summary": _brief(res),
+                                                           "symbols": covered}
                 try:
-                    E.get_book(tf).record_validation(group, variant, v)
+                    E.get_book(tf).record_validation(group, variant, v, symbols=covered)
                 except Exception as exc:  # noqa: BLE001
                     errors[f"record:{group}:{variant}"] = str(exc)[:200]
         result = {"tf": tf, "rule": E.rule_params(), "days": DAYS[tf], "verdicts": verdicts, "errors": errors,

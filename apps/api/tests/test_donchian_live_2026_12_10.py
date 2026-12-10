@@ -158,8 +158,8 @@ def cfg(monkeypatch):
 
 
 def _ready(book, evidence=3):
-    """Ячейка base прошла проверку, dry_run дал чистые входы."""
-    book.validation = {"base": {"none": {"verdict": "accept", "rule": de.rule_params()}}}
+    """Ячейка base прошла проверку на SYM, dry_run дал чистые входы."""
+    book.validation = {"base": {"none": {"verdict": "accept", "rule": de.rule_params(), "symbols": [SYM]}}}
     book.live_state["dry_run"] = [{"kind": "entry", "would_reject": None, "sizing_source": "exchange"}
                                   for _ in range(evidence)]
     return book
@@ -189,6 +189,22 @@ def test_paper_by_default_and_money_only_for_validated_cells(cfg, ex, monkeypatc
     assert dl.entry_mode(book, "B/USDT") == "paper", "ext без accept — только бумага"
     monkeypatch.setattr(settings, "DONCHIAN_LIVE_TIMEFRAMES", "4h")
     assert dl.entry_mode(book, SYM) == "paper"
+
+
+def test_symbol_that_was_not_in_the_measurement_stays_on_paper(cfg, ex, monkeypatch):
+    """(#tf-test-young-coins-2026-12-10) Вердикт группы измерен на конкретных
+    символах. Монета без истории в замере — перевес на ней не мерили."""
+    monkeypatch.setattr(settings, "DONCHIAN_SYMBOLS", f"{SYM},NEW/USDT")
+    book = _ready(de.DonchianEngine(FakeMarket({}, {})))
+    assert dl.entry_mode(book, SYM) == "live"
+    assert dl.entry_mode(book, "NEW/USDT") == "paper"
+
+
+def test_verdict_without_the_symbol_list_does_not_open_money(cfg, ex):
+    book = _ready(de.DonchianEngine(FakeMarket({}, {})))
+    book.validation["base"]["none"].pop("symbols")
+    assert dl.validated_groups(book) == [] and dl.entry_mode(book, SYM) == "paper"
+    assert any("refresh=true" in b for b in dl.live_blockers(book))
 
 
 def test_verdict_for_other_rule_parameters_does_not_count(cfg, ex, monkeypatch):

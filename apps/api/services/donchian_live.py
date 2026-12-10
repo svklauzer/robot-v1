@@ -14,8 +14,9 @@
      таймфрейм в DONCHIAN_LIVE_TIMEFRAMES;
   2. перевес: у ячейки (таймфрейм, группа символов, вариант правила) сохранён
      вердикт accept заранее заданной проверки (services/donchian_tf_test.py)
-     с теми же параметрами правила. Символ из ячейки без accept торгуется
-     только на бумаге — так 20 символов ext (09.12: reject) остаются на бумаге;
+     с теми же параметрами правила, и символ был в замере. Символ из ячейки
+     без accept — только бумага (так ext, 09.12 и 10.12: reject); символ без
+     истории в замере (монета моложе 150 баров) — тоже: перевес на нём не мерили;
   3. исполнение: ≥ DONCHIAN_LIVE_MIN_DRY_RUN_ENTRIES входов dry_run с
      капиталом, прочитанным с биржи, без «биржа отклонила бы»; последний —
      чистый;
@@ -115,24 +116,29 @@ def live_timeframes() -> list[str]:
     return [tf for tf in active_timeframes() if configured_mode(tf) != "paper"]
 
 
-def validated_groups(book) -> list[str]:
-    """Группы символов, у которых вариант книги прошёл проверку с теми же
-    параметрами правила."""
+def _accepted(book) -> dict[str, list[str]]:
+    """Группа → символы, на которых вариант книги прошёл проверку с теми же
+    параметрами правила. Запись без списка символов (формат до вечера 10.12)
+    не считается: неизвестно, на чём она измерена."""
     from services.donchian_engine import rule_params
 
     rule = rule_params()
-    out = []
+    out: dict[str, list[str]] = {}
     for group, by_variant in (book.validation or {}).items():
         v = (by_variant or {}).get(book.variant) or {}
-        if v.get("verdict") == "accept" and v.get("rule") == rule:
-            out.append(group)
-    return sorted(out)
+        if v.get("verdict") == "accept" and v.get("rule") == rule and v.get("symbols"):
+            out[group] = list(v["symbols"])
+    return out
+
+
+def validated_groups(book) -> list[str]:
+    return sorted(_accepted(book))
 
 
 def cell_validated(book, symbol: str) -> bool:
     from services.donchian_engine import _group
 
-    return _group(symbol) in validated_groups(book)
+    return symbol in (_accepted(book).get(_group(symbol)) or [])
 
 
 def _dry_run_evidence(book) -> dict:
@@ -178,7 +184,8 @@ def live_blockers(book) -> list[str]:
     if str(getattr(settings, "active_exchange", "okx") or "").lower() != "okx":
         out.append("live Дончиана сделан и проверен только для OKX")
     if not validated_groups(book):
-        out.append(f"нет ячейки с вердиктом accept — запусти /analytics/donchian-tf-test?tf={book.tf}")
+        out.append(f"нет ячейки с вердиктом accept — запусти /analytics/donchian-tf-test?tf={book.tf}"
+                   f"&refresh=true")
     ev = _dry_run_evidence(book)
     if not ev["ok"]:
         tail = ", последний отклонён" if ev["last"] and ev["last"].get("would_reject") else ""
@@ -739,6 +746,7 @@ def status(book, prices: dict | None = None, with_capital: bool = False) -> dict
         "effective_mode": mode,
         "go_live_blockers": blockers,
         "validated_groups": validated_groups(book),
+        "validated_symbols": _accepted(book),
         "dry_run_evidence": _dry_run_evidence(book),
         "halt": ls.get("halt"),
         "order_failures": ls.get("order_failures") or 0,
