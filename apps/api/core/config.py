@@ -1283,7 +1283,12 @@ class Settings(BaseSettings):
     RESEARCH_COST_ATR: float = 0.25
 
     # Paper/live-shadow validation gates before limited live scaling.
-    VALIDATION_MIN_CLOSED_SIGNALS: int = 50
+    # (#validation-expectancy-2026-12-10) 50 → 200. Гейт live теперь требует
+    # доказанного ожидания (нижняя 95%-граница среднего R > 0, обе половины
+    # окна > 0) — services/validation_gates.py. На выгрузке 10.12 при окне 50
+    # он 45 раз открылся бы убыточной системе на удачной серии (следующие 100
+    # сделок −0.18R), при окне 200 — ни разу; проход при 200 требует ≈ +0.11R.
+    VALIDATION_MIN_CLOSED_SIGNALS: int = 200
     VALIDATION_FAILED_SETUP_MAX_PCT: float = 35.0
     VALIDATION_POSITIVE_THEN_NEGATIVE_MAX_PCT: float = 25.0
 
@@ -1904,13 +1909,15 @@ class Settings(BaseSettings):
     # =========================
     # PRODUCTION ENTRY GATE
     # Дефолты под spot 0.2% fee paper_trade.
-    # Для live: поднять *_PAPER пороги до *_live уровней.
+    # (#paper-live-parity-entry-2026-12-10) Пороги одни для paper и live:
+    # *_MIN_RR_TP1_PAPER действуют во всех режимах (имя историческое), прежние
+    # «боевые» *_MIN_RR_TP1 0.95/0.90/0.85 удалены — разбор в
+    # services/production_entry_gate.py и services/signal_quality.py.
     # =========================
 
     # Grade A+: setup_score >= 76, confidence >= 68
     PROD_GATE_A_PLUS_MIN_SETUP: float = 76.0
     PROD_GATE_A_PLUS_MIN_CONFIDENCE: float = 68.0
-    PROD_GATE_A_PLUS_MIN_RR_TP1: float = 0.95     # live
     # TP1 = точка частичной фиксации/перевода в безубыток, BY DESIGN близкая →
     # net_rr_tp1 мал. Пол 0.50 резал сетапы с отличным TP2 (RR 2.5+), но «крошечным»
     # TP1 (массовые b_rr_tp1_too_low по AVAX/BTC/ETH/XRP при net_rr_tp2 2.5–2.7).
@@ -1923,14 +1930,12 @@ class Settings(BaseSettings):
     # Grade A: setup_score >= 62, confidence >= 58
     PROD_GATE_A_MIN_SETUP: float = 65.0
     PROD_GATE_A_MIN_CONFIDENCE: float = 62.0
-    PROD_GATE_A_MIN_RR_TP1: float = 0.90          # live
     PROD_GATE_A_MIN_RR_TP1_PAPER: float = 0.10    # санити, не гейт (см. A+ выше)
     PROD_GATE_A_MIN_RR_TP2: float = 1.35          # live
 
     # Grade B: setup_score >= 58, confidence >= 60
     PROD_GATE_B_MIN_SETUP: float = 58.0
     PROD_GATE_B_MIN_CONFIDENCE: float = 60.0
-    PROD_GATE_B_MIN_RR_TP1: float = 0.85          # live
     PROD_GATE_B_MIN_RR_TP1_PAPER: float = 0.10    # санити, не гейт (см. A+ выше)
     PROD_GATE_B_MIN_RR_TP2: float = 1.30          # live
     PROD_GATE_B_MIN_PRIORITY: float = 85.0

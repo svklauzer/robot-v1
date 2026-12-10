@@ -309,7 +309,7 @@ def analytics_market_paths():
 
     from core.config import settings
     from models.signal import Signal
-    from services.market_path import _engine
+    from services.market_path import PATH_VERSION, _engine, usable_path
 
     db = SessionLocal()
     try:
@@ -321,13 +321,21 @@ def analytics_market_paths():
             mp = plan.get("market_path") if isinstance(plan.get("market_path"), dict) else None
             if mp is None:
                 missing[eng] += 1
-            elif mp.get("complete"):
+            elif usable_path(plan, s.side):
                 complete[eng] += 1
             else:
+                # (#market-path-initial-stop-2026-12-10) прежняя версия или стоп
+                # на стороне прибыли — в замеры не идёт, дособирается заново
                 incomplete[eng] += 1
-                errors[str(mp.get("error") or "unknown")] += 1
+                if mp.get("v") != PATH_VERSION:
+                    errors[f"stale_v{mp.get('v')}"] += 1
+                elif mp.get("complete"):
+                    errors["stop_not_on_loss_side"] += 1
+                else:
+                    errors[str(mp.get("error") or "unknown")] += 1
         return {"window_days": float(settings.ML_TRAIN_WINDOW_DAYS),
                 "min_sample": int(settings.TP_REACH_MIN_SAMPLE),
+                "path_version": PATH_VERSION,
                 "complete": dict(complete), "incomplete": dict(incomplete),
                 "not_collected_yet": dict(missing), "errors": dict(errors)}
     finally:

@@ -84,7 +84,10 @@ def test_daily_quality_report_detects_high_failed_setup_share():
         db.close()
 
 
-def test_daily_quality_report_reports_positive_then_negative():
+def test_daily_quality_report_reports_positive_then_negative(monkeypatch):
+    from core.config import settings
+
+    monkeypatch.setattr(settings, "DAILY_REPORT_MIN_SAMPLE", 5, raising=False)
     db = _db_session()
     try:
         user = User(email="o@example.com", password_hash="h")
@@ -94,10 +97,15 @@ def test_daily_quality_report_reports_positive_then_negative():
         db.add(bot)
         db.flush()
 
-        # 3 positive_then_negative out of 4 = 75%
-        for _ in range(3):
+        # 6 positive_then_negative out of 8 = 75%.
+        # (#validation-expectancy-2026-12-10) Доля поднимается собственной
+        # проверкой отчёта, а у неё есть порог выборки DAILY_REPORT_MIN_SAMPLE.
+        # Раньше на 4 сделках тест проходил через побочный канал — блокер
+        # validation-гейта, который больше не блокирует по positive_then_negative.
+        for _ in range(6):
             db.add(_closed_signal(bot.id, -0.5, "stop_loss", positive_then_negative=True))
-        db.add(_closed_signal(bot.id, 3.0, "tp2_reached", positive_then_negative=False))
+        for _ in range(2):
+            db.add(_closed_signal(bot.id, 3.0, "tp2_reached", positive_then_negative=False))
         db.flush()
 
         report = DailyQualityReportService(hours=24).build(db)

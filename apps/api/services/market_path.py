@@ -32,7 +32,18 @@ from datetime import datetime, timedelta, timezone
 
 from core.config import settings
 
-PATH_VERSION = 1
+# (#market-path-initial-stop-2026-12-10) v1 → v2. Траектории v1 строились от
+# signal.stop_price, а после TP1 там уже стоит замок. Выгрузка 10.12, окно
+# 01.10–10.12, 720 закрытых: у 179 траектории не было вовсе (все прибыльные —
+# post_tp1_lock_stop и соседние: «no_entry_or_stop»), у 61 «стоп» лежал на
+# стороне ПРИБЫЛИ (тоже прибыльные: post_tp1_giveback_trail, tp2_trail_*):
+# единица R у них в медиане вчетверо меньше настоящей, 21 из 61 оборвался как
+# −1R на первой же свече. Выборка, по которой считались
+# p(+1R раньше −1R), ожидание плана, TP2-кэп (enforce) и отчёты /analytics/*,
+# была обогащена проигравшими: средний R по ней −0.38 против −0.11 по всем
+# сделкам окна; p(+1R раньше −1R) 0.34, а по всем сделкам — между 0.37 и 0.54
+# при 0.50 у случайного входа. v1 больше не читается и дособирается заново.
+PATH_VERSION = 2
 TIMEFRAME = "5m"
 BAR_MS = 5 * 60 * 1000
 _FETCH_LIMIT = 300
@@ -179,8 +190,8 @@ def _load_rows(db, ttl_sec: float) -> list[tuple[str, list]]:
         q = db.query(Signal).filter(Signal.status == "closed", Signal.closed_at >= cutoff)
         for s in q.all():
             plan = s.plan_json if isinstance(s.plan_json, dict) else {}
-            mp = plan.get("market_path") if isinstance(plan.get("market_path"), dict) else None
-            if not mp or mp.get("v") != PATH_VERSION or not mp.get("complete"):
+            mp = usable_path(plan, s.side)
+            if not mp:
                 continue
             rows.append((str(plan.get("regime") or ""), mp.get("bars") or []))
     except Exception:
@@ -191,20 +202,129 @@ def _load_rows(db, ttl_sec: float) -> list[tuple[str, list]]:
 
 # ── дособор по закрытым сделкам ─────────────────────────────────────────────
 
-def initial_stop(signal) -> float | None:
-    """Исходный стоп: после TP1 signal.stop_price перезаписан замком."""
-    plan = signal.plan_json if isinstance(signal.plan_json, dict) else {}
-    if plan.get("initial_stop"):
-        return float(plan["initial_stop"])
+def _num(value) -> float | None:
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        return None
+    return v if math.isfinite(v) else None
+
+
+def _is_long(side) -> bool:
+    return str(side or "").lower() in ("long", "buy")
+
+
+def stop_on_loss_side(side, entry, stop) -> bool:
+    """Стоп ниже входа у лонга и выше у шорта. Замок после TP1 — по другую сторону."""
+    e, s = _num(entry), _num(stop)
+    if not e or not s or e <= 0 or s <= 0:
+        return False
+    return s < e if _is_long(side) else s > e
+
+
+def usable_path(plan: dict, side, key: str = "market_path") -> dict | None:
+    """Траектория, годная для замеров, или None (#market-path-initial-stop-2026-12-10).
+
+    Годная — текущей версии, собранная до конца и со стопом на стороне убытка.
+    Одна проверка на всех читателей: гейт и TP2-кэп (через _load_rows) и отчёты
+    /analytics/* раньше брали любую «complete» и читали в том числе v1 с замком
+    вместо стопа.
+    """
+    version = PATH_VERSION if key == "market_path" else SIGNAL_PATH_VERSION
+    mp = (plan or {}).get(key)
+    if not isinstance(mp, dict) or mp.get("v") != version or not mp.get("complete"):
+        return None
+    if not stop_on_loss_side(side, mp.get("entry"), mp.get("initial_stop")):
+        return None
+    return mp
+
+
+def _stop_from_planned_loss(signal, plan: dict) -> float | None:
+    """Стоп из планового убытка на нём (net_pnl_stop), когда сам уровень потерян.
+
+    План считает убыток на стопе как qty × |вход − стоп| + комиссия входа
+    (мейкер у лимитного, тейкер и проскальзывание у рыночного) + комиссия и
+    проскальзывание выхода по цене стопа (services/cost_engine.py). Здесь это
+    уравнение решено относительно стопа; фондирование не учтено — доли процента
+    дистанции. Сверка на выгрузке 10.12 по 481 сделке с известным стопом:
+    медиана ошибки дистанции у лимитных входов 0.0%, у рыночных −8% (там стоп
+    иногда правился уже после расчёта плана).
+    """
+    loss, qty = _num(getattr(signal, "net_pnl_stop", None)), _num(getattr(signal, "qty", None))
+    if not loss or not qty or qty <= 0:
+        return None
+    loss = abs(loss)
+    ezp = plan.get("entry_zone_plan") if isinstance(plan.get("entry_zone_plan"), dict) else {}
     lc = plan.get("lifecycle") if isinstance(plan.get("lifecycle"), dict) else {}
-    entry = float(lc.get("entry_price") or 0)
-    dist = ((plan.get("ml") or {}).get("features") or {}).get("stop_distance_pct")
-    if entry > 0 and dist:
-        d = float(dist) / 100.0
-        return entry * (1 - d) if str(signal.side).lower() == "long" else entry * (1 + d)
-    if str(signal.closed_reason or "") in ("post_tp1_lock_stop", "breakeven_stop", "adaptive_post_tp1_stop"):
-        return None  # стоп перезаписан, восстановить нечем
-    return float(signal.stop_price) if signal.stop_price else None
+    entry = _num(ezp.get("entry_price")) or _num(lc.get("entry_price"))
+    if not entry or entry <= 0:
+        return None
+    cfg = plan.get("config") if isinstance(plan.get("config"), dict) else {}
+    market = cfg.get("market") if isinstance(cfg.get("market"), dict) else {}
+    taker = _num(market.get("taker_fee"))
+    taker = taker if taker is not None else float(getattr(settings, "FUTURES_TAKER_FEE", 0.0005))
+    slip = _num(market.get("slippage_buffer_pct"))
+    slip = slip if slip is not None else float(getattr(settings, "SLIPPAGE_BUFFER_PCT", 0.0))
+    execution = plan.get("execution") if isinstance(plan.get("execution"), dict) else {}
+    maker_in = str(execution.get("entry_liquidity") or "").lower() == "maker"
+    c_in = float(getattr(settings, "FUTURES_MAKER_FEE", 0.0002)) if maker_in else taker + slip
+    c_out = taker + slip
+    per_unit = loss / qty - entry * (c_in + c_out)
+    dist = per_unit / (1.0 - c_out) if _is_long(signal.side) else per_unit / (1.0 + c_out)
+    if dist <= 0 or dist >= entry:
+        return None
+    return entry - dist if _is_long(signal.side) else entry + dist
+
+
+# Насколько текущий signal.stop_price может отличаться от планового риска и всё
+# ещё считаться исходным стопом (стоп не двигался, разница — округление и
+# комиссии). Сдвинутый к безубытку стоп отличается в разы.
+_STOP_AGREEMENT = 0.25
+
+
+def initial_stop(signal) -> float | None:
+    """Исходный стоп сделки — тот, от которого считался её риск.
+
+    (#market-path-initial-stop-2026-12-10) После TP1 signal.stop_price
+    перезаписан замком, поэтому он годится, только если лежит на стороне убытка
+    и согласуется с плановым риском. Источники по порядку:
+    1. plan.initial_stop — пишется при входе;
+    2. ml.features.stop_distance_pct — дистанция при входе;
+    3. signal.stop_price, если согласуется с плановым убытком (net_pnl_stop) —
+       у сделок, чей стоп не двигался, он точный;
+    4. восстановление из планового убытка (_stop_from_planned_loss).
+    Стоп на стороне прибыли не возвращается никогда: это замок, а не риск.
+    Без планового убытка stop_price берётся только у закрытых по стопу и у
+    неисполненных — у остальных он мог уехать.
+    """
+    plan = signal.plan_json if isinstance(signal.plan_json, dict) else {}
+    lc = plan.get("lifecycle") if isinstance(plan.get("lifecycle"), dict) else {}
+    ezp = plan.get("entry_zone_plan") if isinstance(plan.get("entry_zone_plan"), dict) else {}
+    entry = _num(lc.get("entry_price")) or 0.0
+    ref = entry if entry > 0 else (_num(ezp.get("entry_price")) or 0.0)
+    side = getattr(signal, "side", None)
+
+    def on_loss_side(stop: float | None) -> bool:
+        return bool(stop) and (ref <= 0 or stop_on_loss_side(side, ref, stop))
+
+    recorded = _num(plan.get("initial_stop"))
+    if recorded and on_loss_side(recorded):
+        return recorded
+    dist = _num(((plan.get("ml") or {}).get("features") or {}).get("stop_distance_pct"))
+    if entry > 0 and dist and dist > 0:
+        d = dist / 100.0
+        return entry * (1 - d) if _is_long(side) else entry * (1 + d)
+    planned = _stop_from_planned_loss(signal, plan)
+    current = _num(getattr(signal, "stop_price", None))
+    if current and on_loss_side(current):
+        if planned is None:
+            status = str(getattr(signal, "status", "") or "")
+            reason = str(getattr(signal, "closed_reason", "") or "")
+            return current if (status == "expired" or reason in ("stop_loss", "hard_stop")) else None
+        d_cur, d_plan = abs(ref - current), abs(ref - planned)
+        if ref > 0 and d_plan > 0 and abs(d_cur - d_plan) / d_plan <= _STOP_AGREEMENT:
+            return current
+    return planned
 
 
 def _fill_ts(signal) -> datetime | None:
@@ -229,6 +349,8 @@ def collect(signal, market=None) -> dict | None:
     if entry <= 0 or not stop or fill is None:
         # восстановить исходный стоп нечем — повторять бессмысленно
         return {"v": PATH_VERSION, "complete": False, "error": "no_entry_or_stop", "attempts": 3}
+    if not stop_on_loss_side(signal.side, entry, stop):
+        return {"v": PATH_VERSION, "complete": False, "error": "stop_not_on_loss_side", "attempts": 3}
     horizon_h = float(getattr(settings, "TP_REACH_PATH_HORIZON_HOURS", 48.0))
     # первая полная свеча ПОСЛЕ исполнения: в свече входа экстремумы до филла
     start_ms = (int(fill.timestamp() * 1000) // BAR_MS + 1) * BAR_MS
@@ -282,18 +404,21 @@ def backfill(db, *, limit: int | None = None) -> dict:
             break
         plan = dict(s.plan_json) if isinstance(s.plan_json, dict) else {}
         mp = plan.get("market_path") if isinstance(plan.get("market_path"), dict) else None
-        if mp and (mp.get("complete") or int(mp.get("attempts", 0)) >= 3):
+        # траектория прежней версии собрана по другим правилам — собираем заново
+        current = bool(mp) and mp.get("v") == PATH_VERSION
+        if current and (mp.get("complete") or int(mp.get("attempts", 0)) >= 3):
             continue
+        prev_attempts = int(mp.get("attempts", 0)) if current else 0
         try:
             path = collect(s)
         except Exception as exc:  # noqa: BLE001 — биржа недоступна: попробуем позже
             path = {"v": PATH_VERSION, "complete": False, "error": str(exc)[:200],
-                    "attempts": int((mp or {}).get("attempts", 0)) + 1}
+                    "attempts": prev_attempts + 1}
         if path is None:
             pending += 1
             continue
         if not path.get("complete"):
-            path["attempts"] = max(int(path.get("attempts", 0)), int((mp or {}).get("attempts", 0)) + 1)
+            path["attempts"] = max(int(path.get("attempts", 0)), prev_attempts + 1)
         plan["market_path"] = path
         s.plan_json = plan
         done += 1
@@ -326,7 +451,7 @@ def _trade_geometry(signal) -> tuple[float, float, float, float] | None:
     """(стоп %, TP1 %, TP2 %, издержки %) сделки по её исходному стопу."""
     plan = signal.plan_json if isinstance(signal.plan_json, dict) else {}
     lc = plan.get("lifecycle") if isinstance(plan.get("lifecycle"), dict) else {}
-    mp = plan.get("market_path") if isinstance(plan.get("market_path"), dict) else {}
+    mp = usable_path(plan, signal.side) or {}
     entry = float(mp.get("entry") or lc.get("entry_price") or 0)
     stop = float(mp.get("initial_stop") or 0) or (initial_stop(signal) or 0)
     tp = signal.tp_json if isinstance(signal.tp_json, dict) else {}
@@ -362,8 +487,8 @@ def stop_width_report(db, *, engine: str = "trend") -> dict:
     for s in (db.query(Signal).filter(Signal.status == "closed", Signal.closed_at >= cutoff)
               .order_by(Signal.closed_at.asc()).all()):
         plan = s.plan_json if isinstance(s.plan_json, dict) else {}
-        mp = plan.get("market_path") if isinstance(plan.get("market_path"), dict) else None
-        if not mp or not mp.get("complete") or _engine(str(plan.get("regime") or "")) != engine:
+        mp = usable_path(plan, s.side)
+        if not mp or _engine(str(plan.get("regime") or "")) != engine:
             continue
         geo = _trade_geometry(s)
         if geo:
@@ -481,8 +606,8 @@ def entry_slices_report(db, *, engine: str = "trend", min_bucket: int = 15) -> d
     for s in (db.query(Signal).filter(Signal.status == "closed", Signal.closed_at >= cutoff)
               .order_by(Signal.closed_at.asc()).all()):
         plan = s.plan_json if isinstance(s.plan_json, dict) else {}
-        mp = plan.get("market_path") if isinstance(plan.get("market_path"), dict) else None
-        if not mp or not mp.get("complete") or _engine(str(plan.get("regime") or "")) != engine:
+        mp = usable_path(plan, s.side)
+        if not mp or _engine(str(plan.get("regime") or "")) != engine:
             continue
         geo, act = _trade_geometry(s), _actual_r(s, plan)
         if not geo or act is None:
@@ -589,8 +714,8 @@ def pullback_entry_report(db, *, engine: str = "trend",
     for s in (db.query(Signal).filter(Signal.status == "closed", Signal.closed_at >= cutoff)
               .order_by(Signal.closed_at.asc()).all()):
         plan = s.plan_json if isinstance(s.plan_json, dict) else {}
-        mp = plan.get("market_path") if isinstance(plan.get("market_path"), dict) else None
-        if not mp or not mp.get("complete") or _engine(str(plan.get("regime") or "")) != engine:
+        mp = usable_path(plan, s.side)
+        if not mp or _engine(str(plan.get("regime") or "")) != engine:
             continue
         geo = _trade_geometry(s)
         if geo:
@@ -663,8 +788,8 @@ def signal_direction_report(db) -> dict:
     for s in (db.query(Signal).filter(Signal.status == "closed", Signal.closed_at >= cutoff)
               .order_by(Signal.closed_at.asc()).all()):
         plan = s.plan_json if isinstance(s.plan_json, dict) else {}
-        mp = plan.get("market_path") if isinstance(plan.get("market_path"), dict) else None
-        if not mp or not mp.get("complete"):
+        mp = usable_path(plan, s.side)
+        if not mp:
             continue
         geo = _trade_geometry(s)
         if geo:
@@ -723,7 +848,9 @@ def signal_direction_report(db) -> dict:
 # а не сигнала. Отличить можно только по ВСЕМ сигналам, включая истёкшие: вход
 # по рынку на открытии первой свечи после публикации, те же стоп и цели.
 
-SIGNAL_PATH_VERSION = 1
+# (#market-path-initial-stop-2026-12-10) v1 → v2: исходный стоп у исполненных
+# сделок с замком после TP1 брался с замка (см. PATH_VERSION).
+SIGNAL_PATH_VERSION = 2
 
 
 def collect_from_signal(signal, market=None) -> dict | None:
@@ -795,18 +922,20 @@ def backfill_signal_paths(db, *, limit: int | None = None) -> dict:
             break
         plan = dict(s.plan_json) if isinstance(s.plan_json, dict) else {}
         sp = plan.get("signal_path") if isinstance(plan.get("signal_path"), dict) else None
-        if sp and (sp.get("complete") or int(sp.get("attempts", 0)) >= 3):
+        current = bool(sp) and sp.get("v") == SIGNAL_PATH_VERSION
+        if current and (sp.get("complete") or int(sp.get("attempts", 0)) >= 3):
             continue
+        prev_attempts = int(sp.get("attempts", 0)) if current else 0
         try:
             path = collect_from_signal(s)
         except Exception as exc:  # noqa: BLE001
             path = {"v": SIGNAL_PATH_VERSION, "complete": False, "error": str(exc)[:200],
-                    "attempts": int((sp or {}).get("attempts", 0)) + 1}
+                    "attempts": prev_attempts + 1}
         if path is None:
             pending += 1
             continue
         if not path.get("complete"):
-            path["attempts"] = max(int(path.get("attempts", 0)), int((sp or {}).get("attempts", 0)) + 1)
+            path["attempts"] = max(int(path.get("attempts", 0)), prev_attempts + 1)
         plan["signal_path"] = path
         s.plan_json = plan
         done += 1
@@ -836,8 +965,8 @@ def signal_entry_report(db) -> dict:
                                       Signal.created_at >= cutoff)
               .order_by(Signal.created_at.asc()).all()):
         plan = s.plan_json if isinstance(s.plan_json, dict) else {}
-        sp = plan.get("signal_path") if isinstance(plan.get("signal_path"), dict) else None
-        if not sp or not sp.get("complete"):
+        sp = usable_path(plan, s.side, key="signal_path")
+        if not sp:
             pending["missing"] += 1
             continue
         pending["collected"] += 1
@@ -1080,8 +1209,8 @@ def ladder_variants_report(db, *, engine: str = "trend") -> dict:
     for s in (db.query(Signal).filter(Signal.status == "closed", Signal.closed_at >= cutoff)
               .order_by(Signal.closed_at.asc()).all()):
         plan = s.plan_json if isinstance(s.plan_json, dict) else {}
-        mp = plan.get("market_path") if isinstance(plan.get("market_path"), dict) else None
-        if not mp or not mp.get("complete") or _engine(str(plan.get("regime") or "")) != engine:
+        mp = usable_path(plan, s.side)
+        if not mp or _engine(str(plan.get("regime") or "")) != engine:
             continue
         geo = _trade_geometry(s)
         if geo:
@@ -1157,8 +1286,8 @@ def breadth_report(db, *, engine: str = "trend", window_min: float = 30.0) -> di
     for s in (db.query(Signal).filter(Signal.status == "closed", Signal.closed_at >= cutoff)
               .order_by(Signal.closed_at.asc()).all()):
         plan = s.plan_json if isinstance(s.plan_json, dict) else {}
-        mp = plan.get("market_path") if isinstance(plan.get("market_path"), dict) else None
-        if not mp or not mp.get("complete") or _engine(str(plan.get("regime") or "")) != engine:
+        mp = usable_path(plan, s.side)
+        if not mp or _engine(str(plan.get("regime") or "")) != engine:
             continue
         geo, act = _trade_geometry(s), _actual_r(s, plan)
         if not geo or act is None or s.created_at is None:
@@ -1359,8 +1488,8 @@ def engine_diagnosis_report(db, *, engine: str = "scalp") -> dict:
     for s in (db.query(Signal).filter(Signal.status == "closed", Signal.closed_at >= cutoff)
               .order_by(Signal.closed_at.asc()).all()):
         plan = s.plan_json if isinstance(s.plan_json, dict) else {}
-        mp = plan.get("market_path") if isinstance(plan.get("market_path"), dict) else None
-        if not mp or not mp.get("complete") or _engine(str(plan.get("regime") or "")) != engine:
+        mp = usable_path(plan, s.side)
+        if not mp or _engine(str(plan.get("regime") or "")) != engine:
             continue
         geo = _trade_geometry(s)
         if not geo:

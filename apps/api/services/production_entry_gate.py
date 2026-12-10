@@ -21,12 +21,15 @@ class ProductionEntryGate:
     - confidence должен быть достаточным;
     - B-сигналы должны быть сильно лучше по RR.
 
-    Режимы торговли (TRADING_MODE):
-    - paper_signal / paper_trade  → используются _PAPER пороги (мягче, для накопления ML)
-    - live / live_signal          → используются боевые пороги (строже)
+    (#paper-live-parity-entry-2026-12-10) Пороги не зависят от режима
+    исполнения: paper и live — одна система. Порог net RR до TP1 — ключи
+    PROD_GATE_*_MIN_RR_TP1_PAPER (имя историческое, действуют во всех режимах).
+    Прежние «боевые» 0.95/0.90/0.85 вместе с фильтром публикации отсекали в
+    live 83% трендовых входов без доказанной пользы — разбор в
+    services/signal_quality.py (should_publish_to_clients). По выгрузке 10.12
+    (тренд и разворот с 05.09) средний R по корзинам net_rr_tp1: ≤0.5 −0.060,
+    0.5–0.85 −0.056, 0.85–1.2 −0.200, >1.2 +0.077 — не монотонно, порога нет.
     """
-
-    IS_PAPER_MODES = {"paper_signal", "paper_trade"}
 
     def _safe_float(self, value, default: float = 0.0) -> float:
         try:
@@ -35,10 +38,6 @@ class ProductionEntryGate:
             return float(value)
         except Exception:
             return default
-
-    def _is_paper(self) -> bool:
-        trading_mode = str(getattr(settings, "TRADING_MODE", "paper_signal")).lower()
-        return trading_mode in self.IS_PAPER_MODES
 
     def check(
         self,
@@ -102,11 +101,7 @@ class ProductionEntryGate:
         if grade_value == "A+":
             min_setup = float(getattr(settings, "PROD_GATE_A_PLUS_MIN_SETUP", 76.0))
             min_confidence = float(getattr(settings, "PROD_GATE_A_PLUS_MIN_CONFIDENCE", 68.0))
-            trading_mode = str(getattr(settings, "TRADING_MODE", "paper_signal")).lower()
-            if trading_mode in ["paper_signal", "paper_trade"]:
-                min_rr1 = float(getattr(settings, "PROD_GATE_A_PLUS_MIN_RR_TP1_PAPER", 0.60))
-            else:
-                min_rr1 = float(getattr(settings, "PROD_GATE_A_PLUS_MIN_RR_TP1", 0.95))
+            min_rr1 = float(getattr(settings, "PROD_GATE_A_PLUS_MIN_RR_TP1_PAPER", 0.10))
             min_rr2 = float(getattr(settings, "PROD_GATE_A_PLUS_MIN_RR_TP2", 1.45))
             attach_thresholds()
 
@@ -124,11 +119,7 @@ class ProductionEntryGate:
         if grade_value == "A":
             min_setup = float(getattr(settings, "PROD_GATE_A_MIN_SETUP", 65.0))
             min_confidence = float(getattr(settings, "PROD_GATE_A_MIN_CONFIDENCE", 62.0))
-            trading_mode = str(getattr(settings, "TRADING_MODE", "paper_signal")).lower()
-            if trading_mode in ["paper_signal", "paper_trade"]:
-                min_rr1 = float(getattr(settings, "PROD_GATE_A_MIN_RR_TP1_PAPER", 0.55))
-            else:
-                min_rr1 = float(getattr(settings, "PROD_GATE_A_MIN_RR_TP1", 0.90))
+            min_rr1 = float(getattr(settings, "PROD_GATE_A_MIN_RR_TP1_PAPER", 0.10))
             min_rr2 = float(getattr(settings, "PROD_GATE_A_MIN_RR_TP2", 1.35))
             attach_thresholds()
 
@@ -146,13 +137,7 @@ class ProductionEntryGate:
         if grade_value == "B":
             min_setup = float(getattr(settings, "PROD_GATE_B_MIN_SETUP", 58.0))
             min_confidence = float(getattr(settings, "PROD_GATE_B_MIN_CONFIDENCE", 60.0))
-            # (#9-fix) grade B раньше ИГНОРИРОВАЛ paper-режим и всегда брал live
-            # порог 0.85 — в отличие от A/A+. Теперь честно учитывает paper.
-            trading_mode = str(getattr(settings, "TRADING_MODE", "paper_signal")).lower()
-            if trading_mode in ["paper_signal", "paper_trade"]:
-                min_rr1 = float(getattr(settings, "PROD_GATE_B_MIN_RR_TP1_PAPER", 0.20))
-            else:
-                min_rr1 = float(getattr(settings, "PROD_GATE_B_MIN_RR_TP1", 0.85))
+            min_rr1 = float(getattr(settings, "PROD_GATE_B_MIN_RR_TP1_PAPER", 0.10))
             min_rr2 = float(getattr(settings, "PROD_GATE_B_MIN_RR_TP2", 1.30))
             min_priority = float(getattr(settings, "PROD_GATE_B_MIN_PRIORITY", 85.0))
             attach_thresholds()

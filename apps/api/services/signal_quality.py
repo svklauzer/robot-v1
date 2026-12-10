@@ -75,8 +75,6 @@ class SignalQualityService:
         setup_decision: str | None = None,
         setup_quality: dict | None = None,
     ) -> bool:
-        trading_mode = str(getattr(settings, "TRADING_MODE", "paper_signal")).lower()
-
         if setup_decision != "approve":
             return False
 
@@ -106,43 +104,34 @@ class SignalQualityService:
         if entry_timing < min_entry_timing:
             return False
 
-        # DEV/PAPER: разрешаем больше сделок, чтобы система собирала статистику.
-        # Пороги синхронизированы с PROD_GATE_* defaults чтобы не создавать
-        # сигналы которые сразу заблокирует production_gate.
-        if trading_mode in ["paper_signal", "paper_trade"]:
-            if grade == "A+":
-                return setup_score >= 60 and effective_confidence >= 60
+        # (#paper-live-parity-entry-2026-12-10) Один набор порогов во всех
+        # режимах исполнения. Раньше режим выбирал разные системы: в paper —
+        # A+/A/B при setup ≥ 60/62/58 и confidence ≥ 60; в live/live_limited
+        # (ровно те значения, которых требует live_preflight) — только A+/A при
+        # setup ≥ 70 и confidence ≥ 68, грейд B не торговался вовсе;
+        # live_signal/live_trade — ещё строже. Решение о переходе в live
+        # принималось бы по цифрам одной системы, а торговала бы другая.
+        #
+        # Выгрузка 10.12, тренд и разворот с 05.09 (есть setup_score), n=772:
+        # правила live (этот фильтр + live-пороги PROD_GATE) пропустили бы 127
+        # сделок (16.5%), все 397 сделок грейда B отсекались бы здесь.
+        # Пропущенные: −0.027R [−0.217; +0.163], отсечённые: −0.074R [−0.143;
+        # −0.006]; по половинам −0.018 против −0.136 и −0.041 против −0.017 —
+        # знак разницы меняется, отбор не доказан. Сами оси исходы не различают:
+        # Спирмен с R у confidence −0.01, у setup_score 0.00 (n=1036 и 759);
+        # грейд B против A при равных месяце и движке +0.10R [−0.01; +0.21],
+        # обе половины положительны. Строже под live — только по замеру вперёд.
+        if grade == "A+":
+            return setup_score >= 60 and effective_confidence >= 60
 
-            if grade == "A":
-                return setup_score >= 62 and effective_confidence >= 60
+        if grade == "A":
+            return setup_score >= 62 and effective_confidence >= 60
 
-            if grade == "B":
-                return setup_score >= 58 and effective_confidence >= 60
+        if grade == "B":
+            return setup_score >= 58 and effective_confidence >= 60
 
-            # Grade C не публикуется — не загрязняем статистику слабыми сетапами.
-            if grade == "C":
-                return False
-
-            return False
-
-        # LIVE SIGNAL: только нормальные A/B.
-        if trading_mode == "live_signal":
-            if grade in ["A+", "A"]:
-                return setup_score >= 72 and effective_confidence >= 68
-
-            if grade == "B":
-                return setup_score >= 76 and effective_confidence >= 72
-
-            return False
-
-        # LIVE TRADE: максимально строго.
-        if trading_mode == "live_trade":
-            if grade in ["A+", "A"]:
-                return setup_score >= 80 and effective_confidence >= 74
-
-            return False
-
-        return grade in ["A+", "A"] and setup_score >= 70 and effective_confidence >= 68
+        # Grade C не публикуется — не загрязняем статистику слабыми сетапами.
+        return False
 
     def expiry_time(self, grade: str):
         now = datetime.now(timezone.utc)

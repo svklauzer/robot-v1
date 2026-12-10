@@ -260,7 +260,8 @@ def test_backfill_stores_paths_and_the_gate_reads_them(db, monkeypatch):
     monkeypatch.setattr(settings, "TP_REACH_MIN_SAMPLE", 2, raising=False)
     sigs = [_closed(db) for _ in range(3)] + [_closed(db, days_ago=100)]
     monkeypatch.setattr(mp, "collect", lambda s, market=None: {
-        "v": mp.PATH_VERSION, "complete": True, "bars": [[1.2, -0.1, 1.0], [1.3, 0.9, 1.0]]})
+        "v": mp.PATH_VERSION, "complete": True, "entry": 100.0, "initial_stop": 98.0,
+        "bars": [[1.2, -0.1, 1.0], [1.3, 0.9, 1.0]]})
     out = mp.backfill(db, limit=10)
     assert out["collected"] == 3                      # старая — вне окна
     assert sigs[-1].plan_json.get("market_path") is None
@@ -440,7 +441,7 @@ def test_signal_entry_report_splits_filled_and_not(db, monkeypatch):
         s = _closed(db)
         s.status = "closed" if i % 2 else "expired"
         s.plan_json = {**s.plan_json, "signal_path": {
-            "v": 1, "complete": True, "entry": 100.0, "initial_stop": 98.0,
+            "v": mp.SIGNAL_PATH_VERSION, "complete": True, "entry": 100.0, "initial_stop": 98.0,
             "bars": [[0.1, -1.0, -1.0]] if i % 2 else [[2.1, -0.1, 2.0]]}}
     db.flush()
     rep = mp.signal_entry_report(db)
@@ -459,7 +460,7 @@ def test_signal_path_backfill_skips_signals_younger_than_the_horizon(db, monkeyp
     db.flush()
     seen = []
     monkeypatch.setattr(mp, "collect_from_signal",
-                        lambda s, market=None: seen.append(s.id) or {"v": 1, "complete": True, "bars": []})
+                        lambda s, market=None: seen.append(s.id) or {"v": mp.SIGNAL_PATH_VERSION, "complete": True, "bars": []})
     out = mp.backfill_signal_paths(db, limit=5)
     assert seen == [old.id] and out["collected"] == 1
 
