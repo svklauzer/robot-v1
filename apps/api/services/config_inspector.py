@@ -105,7 +105,11 @@ _GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
                          "SCAN_SILENCE", "EXCHANGE_RECONCILIATION", "ENTRY_ORDER_TYPE",
                          # (#maker-only-scalp-2026-12-04) чем входят режимы и когда
                          # лимит считается исполненным — тоже способ исполнения.
-                         "MAKER_ONLY_ENTRY_", "LIMIT_FILL_")),
+                         "MAKER_ONLY_ENTRY_", "LIMIT_FILL_",
+                         # (#paradigm-2026-12-10) пороги вердикта готовности к live
+                         # (окно, когорта) — рядом с переключателями live, а не в
+                         # «Прочем»: от них зависит, откроются ли реальные деньги.
+                         "VALIDATION_")),
     ("Телеграм и отчёты", ("TELEGRAM_", "REPORT_", "DIGEST_", "SUBSCRIPTION_", "BILLING_", "PAYMENT_")),
     # (#memory-probe-2026-09-16) Бюджет Render: замер памяти, потолок журнала
     # egress, кеш readonly-скана дашборда.

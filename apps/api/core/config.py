@@ -16,6 +16,10 @@ _MODE_CHOICES: dict[str, frozenset[str]] = {
     "TARGET_GEOMETRY_GATE_MODE": frozenset({"off", "shadow", "enforce"}),
     "TARGET_GEOMETRY_STOP_FLOOR_MODE": frozenset({"off", "shadow", "enforce"}),
     "ML_MODE": frozenset({"off", "shadow", "advisory", "full_auto"}),
+    # (#donchian-live-2026-12-10) опечатка в режиме исполнения Дончиана или в
+    # режиме маржи — блокер, а не молчаливая подмена
+    "DONCHIAN_EXECUTION_MODE": frozenset({"paper", "dry_run", "live"}),
+    "DONCHIAN_MARGIN_MODE": frozenset({"isolated", "cross"}),
 }
 
 
@@ -293,6 +297,17 @@ class Settings(BaseSettings):
     # математически есть риск/прибыль, вместо покупки/шорта в случайной точке
     # очередного скана.
     TREND_TRIGGER_MODE: str = "enforce"
+
+    # (#trend-longs-off-2026-12-10) Решение владельца 10.12 («смена парадигмы»:
+    # внутридневной каскад — песочница для данных, капитал — туда, где перевес
+    # доказан). Лонги трендового движка выключены: выгрузка 1430 сделок
+    # 12.06–10.12 — trend-лонги −0.221R, 95% ДИ [−0.315; −0.125], n=343, обе
+    # половины (−0.209 / −0.255), все 7 месяцев в минусе, до издержек тоже
+    # (брутто −0.068 / −0.193); шорты того же движка −0.048R, брутто +0.063 /
+    # +0.068. Решение принято после замера на той же выборке — это не
+    # проверенная гипотеза, а отказ от ветки, которая в каждом срезе теряет.
+    # Вернуть: true (services/market_intelligence.py, analyze_symbol).
+    TREND_LONG_ENABLED: bool = False
 
     # (#tz-shadow-2026-08-03) Условия входа по ТЗ.
     # Основание: по /analytics/mfe-mae у trend_up edge_ratio 0.943 — средний ход
@@ -1288,7 +1303,14 @@ class Settings(BaseSettings):
     # окна > 0) — services/validation_gates.py. На выгрузке 10.12 при окне 50
     # он 45 раз открылся бы убыточной системе на удачной серии (следующие 100
     # сделок −0.18R), при окне 200 — ни разу; проход при 200 требует ≈ +0.11R.
-    VALIDATION_MIN_CLOSED_SIGNALS: int = 200
+    # (#paradigm-2026-12-10) 200 → 300, решение владельца 10.12: каскад получает
+    # право на live только новой когортой не меньше 300 сделок; проход при 300
+    # требует ≈ +0.09R (разброс 0.94R как в истории).
+    VALIDATION_MIN_CLOSED_SIGNALS: int = 300
+    # Когорта: в окно гейта идут только сделки, созданные с этой даты (UTC,
+    # ISO). Пусто — без отсечки. Значение для прода — в render.yaml: дата смены
+    # логики каскада, а не константа кода.
+    VALIDATION_COHORT_START: str = ""
     VALIDATION_FAILED_SETUP_MAX_PCT: float = 35.0
     VALIDATION_POSITIVE_THEN_NEGATIVE_MAX_PCT: float = 25.0
 
@@ -1407,8 +1429,18 @@ class Settings(BaseSettings):
     CRT_REQUIRE_MOMENTUM_ALIGN: bool = True
     # (#audit-2026-08-27) Тот же класс бага, что и RANGE_CONFIRMED_ONLY выше:
     # читался через strategy_profiles._b(..., True) без объявления в Settings,
-    # env override молча игнорировался (extra="ignore"). Дефолт не меняется.
-    CRT_REQUIRE_TREND_ALIGN: bool = True
+    # env override молча игнорировался (extra="ignore").
+    #
+    # (#crt-counter-trend-2026-12-10) true → false, решение владельца 10.12:
+    # CRT по природе — контртрендовое снятие ликвидности. Замер 10.12
+    # (/analytics/htf-trend-test?mode=trades, 143 CRT): против дневного режима
+    # +0.026R (n=44) против −0.299R по тренду (n=59), против 4h EMA +0.047 (47)
+    # против −0.277 (96); разница того же знака в обеих половинах, но ДИ
+    # захватывает ноль. Сделки против ЯВНОГО тренда 4h/1h этот гейт отсекал и
+    # в выборке их нет вовсе — каскад теперь песочница, и на бумаге они
+    # собирают недостающие данные. Вместе с гейтом выключено и выравнивание по
+    # моментуму (CRT_REQUIRE_MOMENTUM_ALIGN вложен в него).
+    CRT_REQUIRE_TREND_ALIGN: bool = False
 
     # --- Scalp ENGINE (micro-flow вход: 5m микроструктура + стакан OBI/CVD) ---
     # ВОССТАНОВЛЕНО: движок (services/micro_scalp.py) и весь downstream (anti-drain/
@@ -1885,7 +1917,12 @@ class Settings(BaseSettings):
     # Теперь доля задаётся на контур, а размеры позиций ВЫВОДЯТСЯ из неё
     # (см. capital_envelopes.arb_leg_notional). Сумма ≤ 100 проверяется тестом.
     # Остаток до 100 — намеренный запас на просадку и комиссии.
-    CAPITAL_ENVELOPE_DIRECTIONAL_PCT: float = 70.0
+    # (#donchian-live-2026-12-10) 70 → 45: четвёртый контур — Дончиан с
+    # реальными деньгами, DONCHIAN_ENVELOPE_PCT = 25; сумма 45+20+5+25 = 95.
+    # Пока Дончиан не в live и не держит live-позиций, его доля отдаётся
+    # направленным (как доли выключенных арбитража и сетки) — сегодня у них по-
+    # прежнему 95%, внутридневная бумага не меняется.
+    CAPITAL_ENVELOPE_DIRECTIONAL_PCT: float = 45.0
     CAPITAL_ENVELOPE_ARB_PCT: float = 20.0
     CAPITAL_ENVELOPE_GRID_PCT: float = 5.0
 
@@ -2091,12 +2128,55 @@ class Settings(BaseSettings):
     DONCHIAN_EXIT_N: int = 10                  # выход по каналу M дней против позиции
     DONCHIAN_ATR_N: int = 20
     DONCHIAN_STOP_ATR: float = 2.0
-    DONCHIAN_RISK_PCT: float = 2.0             # риск на сделку, % капитала книги
+    # (#donchian-live-2026-12-10) 2.0 → 1.0, решение владельца 10.12: риск live
+    # = 1%; бумага — тем же числом (бумага = live). Бэктест портфеля 07.12: 2% —
+    # ~90%/год при просадке −77%, 1% — ~58% при −53%, 0.5% — ~32% при −34%.
+    DONCHIAN_RISK_PCT: float = 1.0             # риск на сделку, % капитала книги
     DONCHIAN_MAX_LEVERAGE: float = 10.0        # номинал всех позиций / капитал
     DONCHIAN_START_EQUITY_USDT: float = 0.0    # 0 — RISK_EQUITY_USDT
     DONCHIAN_FUNDING_PER_DAY_PCT: float = 0.03 # лонгу, как в бэктесте
     DONCHIAN_STOP_CHECK_SEC: float = 300.0
     DONCHIAN_MAX_LATE_ENTRY_HOURS: float = 6.0 # вчерашний пробой после простоя не догоняем
+    # (у книг других таймфреймов — та же доля бара: четверть)
+
+    # ── Дончиан на любом таймфрейме (#donchian-universal-2026-12-10) ──────────
+    # Правило одно в барах своего ТФ; книга на таймфрейм (1w, 1d, 4h, 1h, 15m,
+    # 5m). На бумаге торгуют книги из DONCHIAN_TIMEFRAMES. Деньги — только
+    # ячейкам с вердиктом accept заранее заданной проверки
+    # (/analytics/donchian-tf-test?tf=…).
+    DONCHIAN_TIMEFRAMES: str = "1d"
+    # Вариант правила по таймфрейму — фильтры таблицы владельца 10.12: "4h:ema200",
+    # "1h:adx20", "15m:liquid_hours". Пусто — без фильтра. Вариант идёт в деньги,
+    # только если сам прошёл проверку.
+    DONCHIAN_FILTERS: str = ""
+
+    # ── Дончиан в live (#donchian-live-2026-12-10) ───────────────────────────
+    # Отдельное правило перехода — services/donchian_live.py. Внутридневной
+    # каскад при этом остаётся на бумаге (LIVE_EXECUTION_MODE / ENABLE_LIVE_ORDERS
+    # к Дончиану не относятся).
+    DONCHIAN_ENVELOPE_PCT: float = 25.0        # доля капитала робота на бирже
+    DONCHIAN_EXECUTION_MODE: str = "paper"     # paper | dry_run | live
+    DONCHIAN_LIVE_ENABLED: bool = False        # второй ключ: без него live → dry_run
+    DONCHIAN_LIVE_TIMEFRAMES: str = "1d"       # книги, которым разрешено выше бумаги
+    DONCHIAN_LIVE_MAX_RISK_PCT: float = 1.0    # риск выше — блокер live
+    # Изолированная маржа: убыток позиции ограничен её маржой. Плечо позиции —
+    # наибольшее, при котором ликвидация дальше стопа на половину его ширины
+    # плюс маржа обслуживания: при 10× ликвидация в ~9.5% от входа, а стоп
+    # 2 ATR дневки у альтов 8–15% — позиция умирала бы раньше стопа.
+    DONCHIAN_MARGIN_MODE: str = "isolated"
+    DONCHIAN_LIQ_BUFFER_STOPS: float = 1.5
+    DONCHIAN_LIQ_MMR_PCT: float = 2.0
+    # Доказательства исполнения: входы dry_run с капиталом, прочитанным с
+    # биржи, без «биржа отклонила бы» (контракты, плечо, потолок ордера).
+    DONCHIAN_LIVE_MIN_DRY_RUN_ENTRIES: int = 3
+    # Остановка live (новые входы → dry_run, открытые ведутся до выхода).
+    DONCHIAN_LIVE_MAX_ORDER_FAILURES: int = 3          # отказов ордеров подряд
+    DONCHIAN_LIVE_GAP_MIN_TRADES: int = 10             # сделок до проверки разрыва
+    DONCHIAN_LIVE_MAX_EXECUTION_GAP_R: float = 0.10    # live хуже бумажного двойника
+    # Глубже худшей просадки бэктеста при риске 1% (−53%): правило ведёт себя
+    # вне проверенного. Меряется по счёту live книги, это ≈ 14% капитала при
+    # конверте 25%.
+    DONCHIAN_LIVE_MAX_DRAWDOWN_PCT: float = 55.0
     # (#kill-losers-2026-07-28) Стоп-кран поверх рантайм-флага. GRID_ENABLED —
     # только дефолт при первом старте; реальное состояние живёт в grid_store и
     # переключается из UI, поэтому правкой конфига сетку было не остановить.

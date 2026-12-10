@@ -362,6 +362,23 @@ class MarketIntelligenceEngine:
         if skip_trend:
             candidate.setup_decision = "trend_blocked_by_entry_gate"
 
+        # (#trend-longs-off-2026-12-10) Решение владельца 10.12 («смена
+        # парадигмы»): лонги трендового движка выключены. Выгрузка 1430 сделок
+        # (12.06–10.12): trend-лонги −0.221R [−0.315; −0.125], n=343, в обеих
+        # половинах (−0.209 / −0.255), каждый из 7 месяцев в минусе и до
+        # издержек тоже (брутто −0.068 / −0.193) — направленный слив, а не
+        # просадка; шорты того же движка −0.048R, брутто +0.063 / +0.068. По
+        # дневному режиму лонги одинаково плохи и по тренду (−0.290), и против
+        # (−0.269). Кандидат помечается отвергнутым, как выше, и каскад даёт
+        # шанс CRT/range/scalp. Вернуть: TREND_LONG_ENABLED=true.
+        if (
+            not bool(getattr(settings, "TREND_LONG_ENABLED", True))
+            and str(getattr(candidate, "regime", "") or "").startswith("trend_")
+            and str(getattr(candidate, "action", "") or "") == "long"
+            and getattr(candidate, "setup_decision", None) == "approve"
+        ):
+            candidate.setup_decision = "trend_long_disabled"
+
         # ── CRT (Candle Range Theory) — приоритетнее грубого range ──────────
         # Трендовый путь не дал approve → пробуем 3-свечной CRT (свип + close-back
         # на 4h, вход на LTF по MSS/FVG). Несёт regime="crt" → trade_mode="trend".

@@ -280,6 +280,11 @@ services:
       # 1. Запрещаем входы по тренду, если цена улетела далеко от опоры (KAMA/EMA)
       - key: TREND_TRIGGER_MODE
         value: "enforce"
+      # (#trend-longs-off-2026-12-10) решение владельца 10.12: лонги трендового
+      # движка выключены — 1430 сделок: −0.221R, ДИ [−0.315; −0.125], обе
+      # половины и все 7 месяцев в минусе, до издержек тоже
+      - key: TREND_LONG_ENABLED
+        value: "false"
       - key: TREND_MAX_EXTENSION_ATR
         value: "1.8"
       - key: TZ_ADX_MIN
@@ -510,6 +515,12 @@ services:
         value: "72.0"   # Робот перестанет брать зашумленные сетапы со score 35-55
       - key: CRT_REQUIRE_CISD        
         value: "true"  # Dключено жесткое подтверждение
+      # (#crt-counter-trend-2026-12-10) решение владельца 10.12: CRT торгует и
+      # против тренда старшего ТФ (вместе с выравниванием по моментуму) —
+      # против тренда +0.03 / +0.05R, по тренду −0.30 / −0.28R (n=143); на
+      # бумаге собирает данные, которых в выборке нет
+      - key: CRT_REQUIRE_TREND_ALIGN
+        value: "false"
       # (#crt-mid-target-2026-12-04) TP1 на середине 4h-диапазона, TP2 — край
       - key: CRT_TARGETS_MODE
         value: "range"
@@ -533,13 +544,34 @@ services:
       # включать после /analytics/stop-width-market (обе половины в плюс)
       - key: TREND_STOP_CAP_MODE
         value: "off"
-      # (#donchian-engine-2026-12-07) Дончиан 20/10 на дневках — бумажная книга.
-      # Риск 2 % на сделку и обе стороны — решение владельца 07.12 (бэктест:
-      # ~90 %/год, просадка −77 %; перед live пересмотреть).
+      # (#donchian-engine-2026-12-07) Дончиан 20/10 — книги по таймфреймам.
+      # Обе стороны — решение владельца 07.12. Риск 2 → 1 % (решение 10.12:
+      # live = 1 %, бумага тем же числом; бэктест 1 %: ~58 %/год, просадка −53 %).
       - key: DONCHIAN_ENABLED
         value: "true"
       - key: DONCHIAN_RISK_PCT
-        value: "2.0"
+        value: "1.0"
+      # (#donchian-universal-2026-12-10) одно правило на любом таймфрейме: на
+      # бумаге — все шесть книг; в деньги — только ячейки с вердиктом accept
+      # /analytics/donchian-tf-test?tf=…
+      - key: DONCHIAN_TIMEFRAMES
+        value: "1w,1d,4h,1h,15m,5m"
+      # (#donchian-live-2026-12-10) отдельное правило перехода. dry_run: путь
+      # реального ордера целиком без отправки, капитал — с биржи; копит
+      # доказательства исполнения. Live = DONCHIAN_EXECUTION_MODE "live" +
+      # DONCHIAN_LIVE_ENABLED "true" — решение владельца после ≥3 чистых входов
+      # dry_run (GET /donchian/live?tf=1d → go_live_blockers пуст, кроме этих).
+      - key: DONCHIAN_EXECUTION_MODE
+        value: "dry_run"
+      - key: DONCHIAN_LIVE_ENABLED
+        value: "false"
+      - key: DONCHIAN_LIVE_TIMEFRAMES
+        value: "1d"
+      # доля капитала робота на бирже; конверт направленных 70 → 45 (сумма 95)
+      - key: DONCHIAN_ENVELOPE_PCT
+        value: "25"
+      - key: DONCHIAN_MARGIN_MODE
+        value: "isolated"
       - key: DONCHIAN_SIDES
         value: "long,short"
       - key: DONCHIAN_ENTRY_N
@@ -837,8 +869,12 @@ services:
       # (#validation-expectancy-2026-12-10) 50 → 200: гейт live требует
       # доказанного ожидания R; при окне 50 удачная серия убыточной системы
       # открывала бы live (45 раз на истории 12.06–10.12), при 200 — ни разу.
+      # (#paradigm-2026-12-10) решение владельца 10.12: каскад — песочница;
+      # право на live — новой когортой ≥300 сделок с даты смены логики
       - key: VALIDATION_MIN_CLOSED_SIGNALS
-        value: "200"
+        value: "300"
+      - key: VALIDATION_COHORT_START
+        value: "2026-12-11"
 
       # ── Funding arb ───────────────────────────────────────────────────────
       # (#arb-envelope-to-directional-2026-09-04) Выключен НАМЕРЕННО, не потому

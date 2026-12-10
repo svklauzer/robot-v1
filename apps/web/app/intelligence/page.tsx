@@ -149,6 +149,8 @@ const SCAN_STAGE_LABELS: Record<string, string> = {
   wait: "сетап ждёт",
   reject: "сетап отклонён",
   trend_blocked_by_entry_gate: "тренд закрыт гейтом входа",
+  // (#trend-longs-off-2026-12-10) решение владельца 10.12
+  trend_long_disabled: "лонги тренда выключены",
 };
 
 export default function IntelligencePage() {
@@ -1489,4 +1491,4 @@ function groupDecisionEvents(events: any[]) {
 
     return bt - at;
   });
-}
+}

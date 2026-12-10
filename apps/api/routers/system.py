@@ -186,15 +186,22 @@ def system_capital_envelopes():
         # направленные идут свопом под FUTURES_LEVERAGE, сетка — под своим
         # GRID_LEVERAGE, а у funding arb спотовая нога фондируется целиком, и
         # плеча на ней нет по построению.
+        # (#donchian-live-2026-12-10) У Дончиана плечо — своё у каждой позиции:
+        # наибольшее, при котором ликвидация isolated-позиции дальше стопа;
+        # здесь — потолок, номинал контура — верхняя граница.
+        donchian_lev = max(1.0, min(float(getattr(settings, "DONCHIAN_MAX_LEVERAGE", 10.0) or 1.0),
+                                    float(getattr(settings, "LIVE_MAX_LEVERAGE", 5.0) or 1.0)))
         contour_leverage = {
             envelopes.DIRECTIONAL: (directional_lev, "своп под FUTURES_LEVERAGE"),
             envelopes.ARB: (1.0, "спотовая нога фондируется целиком — плеча нет"),
             envelopes.GRID: (grid_lev, "GRID_LEVERAGE"),
+            envelopes.DONCHIAN: (donchian_lev, "потолок; плечо позиции — ликвидация дальше стопа"),
         }
         for key, label in (
             (envelopes.DIRECTIONAL, "Направленные (тренд/скальп/range/CRT)"),
             (envelopes.ARB, "Funding arb"),
             (envelopes.GRID, "Grid"),
+            (envelopes.DONCHIAN, "Дончиан (live-книги)"),
         ):
             pct = float(shares.get(key, 0.0))
             envelope = round(equity * pct / 100.0, 2)

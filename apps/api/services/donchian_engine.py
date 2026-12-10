@@ -1,28 +1,42 @@
-"""Дончиан 20/10 на дневках — бумажный движок (#donchian-engine-2026-12-07).
+"""Дончиан 20/10 — один движок на любой таймфрейм (#donchian-engine-2026-12-07,
+#donchian-universal-2026-12-10, #donchian-live-2026-12-10).
 
-Правило проверено на 6.5 годах (htf-trend-test, donchian-portfolio,
-donchian-filters): пробой N-дневного канала, стоп 2 ATR, выход по M-дневному
-каналу против позиции; фильтры боковика (SMA200, ADX, объём) отвергнуты —
-отсекали лучшие сделки. Механика совпадает с портфельной симуляцией
-(services.donchian_portfolio), иначе бумага не проверяла бы бэктест.
+Правило одно — в барах своего таймфрейма: close закрытого бара за каналом
+ENTRY_N прошлых баров → вход по первому тику после закрытия (≈ открытие
+следующего бара); стоп STOP_ATR × ATR(ATR_N) от входа; выход — close за
+каналом EXIT_N против позиции, по первому тику после закрытия; пробой в
+обратную сторону на выходе — разворот тем же тиком. Механика совпадает с
+бэктестами (htf_trend_test, donchian_portfolio, donchian_tf_test), иначе
+бумага не проверяла бы их.
 
-Отдельная книга: свой виртуальный капитал, свои позиции, своя история —
-лестница целей, безубыток и выходы по времени внутридневных движков к позиции,
-которую держат неделями, не применяются. Реальных ордеров нет.
+Параметры под таймфрейм не подбираются: N=20 входит во все диапазоны
+«типичного N» (D1/W1 20–55, H1/H4 20–40, M5/M15 10–20). Фильтры из той же
+таблицы — EMA200 и ADX для H1/H4, часы ликвидности для M5/M15 — варианты
+правила (VARIANTS): книга торгует вариант из DONCHIAN_FILTERS для своего
+таймфрейма, а в деньги вариант идёт, только если прошёл заранее заданную
+проверку (services/donchian_tf_test.py). На D1 фильтры SMA200/ADX/объём
+отвергнуты 07.12 — они отсекали лучшие сделки.
 
-Тик (каждые ~20 с из фонового цикла сетки):
-* по каждому символу — последний ЗАКРЫТЫЙ дневной бар. Новый бар →
-  сигналы по нему: выход по каналу / разворот / вход по пробою; исполнение по
-  текущей цене — первый тик после закрытия дня ≈ открытие следующего;
-* раз в DONCHIAN_STOP_CHECK_SEC — стопы по 5m-свечам с прошлой проверки:
-  касание стопа → выход по стопу (гэп за стоп — по открытию свечи);
-* funding лонгу FUNDING_PER_DAY_PCT в сутки на номинал (как в бэктесте),
-  начисляется на каждом новом дневном баре.
+Книга на таймфрейм — свой капитал, позиции, история и строка grid_state:
+1d — id=3 (как до 10.12), остальные — ROW_IDS. Бумага — книги из
+DONCHIAN_TIMEFRAMES; книга вне списка с открытыми позициями доводит их до
+выхода без новых входов.
 
-Размер: риск DONCHIAN_RISK_PCT % от капитала по переоценке; номинал всех
-позиций не выше DONCHIAN_MAX_LEVERAGE × капитал (иначе вход пропускается).
+Исполнение — свойство позиции: paper (только учёт), dry_run (путь
+live-ордера целиком, без отправки) и live (реальные ордера со стопом на
+бирже). Режим новой позиции решает services/donchian_live.py: отдельное
+правило перехода, конверт капитала, ячейки с доказанным перевесом.
+У каждого режима свой счёт: бумага — виртуальный капитал книги, dry_run и
+live — доля конверта Дончиана от капитала робота на бирже.
 
-Состояние — таблица grid_state, строка id=3 (1 — старая сетка, 2 — сетка v2).
+Тик (фоновый цикл ~20 с):
+* раз в stop_check — стопы по свечам STOP_TF (5m; у книг 5m/15m — 1m) с
+  прошлой проверки: касание → выход по стопу, гэп за стоп — по открытию
+  свечи; у live-позиции стоп стоит на бирже, тик сверяет позицию с биржей;
+* по каждому символу — новый закрытый бар (пока не закрылся следующий, его
+  нет — не запрашиваем): funding лонгу за бар, выход по каналу, вход по
+  пробою не позже четверти бара после закрытия (6 ч у дневки — вчерашний
+  пробой не догоняем).
 """
 from __future__ import annotations
 
@@ -32,10 +46,24 @@ from datetime import datetime, timezone
 
 from core.config import settings
 
-_ROW_ID = 3
-_LOCK = threading.RLock()
 DAY_MS = 86_400_000
 BAR_5M = 300_000
+BAR_1M = 60_000
+TF_MS = {"5m": BAR_5M, "15m": 900_000, "1h": 3_600_000, "4h": 14_400_000,
+         "1d": DAY_MS, "1w": 7 * DAY_MS}
+TIMEFRAMES = ("1w", "1d", "4h", "1h", "15m", "5m")
+ROW_IDS = {"1d": 3, "1w": 31, "4h": 32, "1h": 33, "15m": 34, "5m": 35}
+_ROW_ID = ROW_IDS["1d"]
+_LOCK = threading.RLock()
+
+# Варианты правила (фильтры таблицы владельца 10.12) и где они допустимы.
+VARIANTS = ("none", "ema200", "adx20", "liquid_hours")
+VARIANTS_BY_TF = {"1w": ("none",), "1d": ("none",),
+                  "4h": ("none", "ema200", "adx20"), "1h": ("none", "ema200", "adx20"),
+                  "15m": ("none", "liquid_hours"), "5m": ("none", "liquid_hours")}
+# Часы высокой ликвидности, UTC: европейский день + американская сессия.
+# Заданы до замера; вход — по закрытию бара сигнала в этих часах.
+LIQUID_HOURS_UTC = (12, 21)
 
 
 def _cfg(name: str, default):
@@ -72,7 +100,39 @@ def _sides() -> tuple:
     return tuple(s.strip() for s in raw.split(",") if s.strip() in ("long", "short"))
 
 
-# ── сигнал по закрытым дневкам (чистая функция) ─────────────────────────────
+def active_timeframes() -> list[str]:
+    """Книги, которые торгуют (бумага и выше), в порядке TIMEFRAMES."""
+    raw = _split(_cfg("DONCHIAN_TIMEFRAMES", "1d"))
+    return [tf for tf in TIMEFRAMES if tf in raw]
+
+
+def variant_for(tf: str) -> str:
+    """Вариант правила книги из DONCHIAN_FILTERS ("4h:ema200,15m:liquid_hours").
+
+    Вариант, недопустимый для таймфрейма, игнорируется: фильтр H1/H4 на M5 не
+    проверялся и в книгу не попадает."""
+    for item in _split(_cfg("DONCHIAN_FILTERS", "")):
+        k, _, v = item.partition(":")
+        if k.strip() == tf and v.strip() in VARIANTS_BY_TF.get(tf, ("none",)):
+            return v.strip()
+    return "none"
+
+
+def rule_params() -> dict:
+    """Опознание правила: вердикт проверки относится ровно к этим числам."""
+    return {"entry_n": int(_cfg("DONCHIAN_ENTRY_N", 20)), "exit_n": int(_cfg("DONCHIAN_EXIT_N", 10)),
+            "atr_n": int(_cfg("DONCHIAN_ATR_N", 20)), "stop_atr": float(_cfg("DONCHIAN_STOP_ATR", 2.0))}
+
+
+def stop_tf(tf: str) -> str:
+    return "1m" if TF_MS[tf] <= TF_MS["15m"] else "5m"
+
+
+def _stop_bar_ms(tf: str) -> int:
+    return BAR_1M if stop_tf(tf) == "1m" else BAR_5M
+
+
+# ── сигнал по закрытым барам (чистые функции) ───────────────────────────────
 
 def _atr(bars: list, n: int) -> float | None:
     """ATR по Уайлдеру на последнем баре (тот же расчёт, что в бэктесте)."""
@@ -83,8 +143,9 @@ def _atr(bars: list, n: int) -> float | None:
 
 
 def daily_signal(bars: list, *, entry_n: int, exit_n: int, atr_n: int) -> dict:
-    """Сигналы по ПОСЛЕДНЕМУ закрытому бару: пробой канала entry_n, выход по
-    каналу exit_n, ATR и уровни каналов на завтра."""
+    """Сигналы по ПОСЛЕДНЕМУ закрытому бару любого таймфрейма: пробой канала
+    entry_n, выход по каналу exit_n, ATR и уровни каналов на следующий бар.
+    (Имя историческое: первой была дневная книга.)"""
     if len(bars) < max(entry_n, exit_n, atr_n) + 2:
         return {"ready": False, "bars": len(bars)}
     i = len(bars) - 1
@@ -97,7 +158,7 @@ def daily_signal(bars: list, *, entry_n: int, exit_n: int, atr_n: int) -> dict:
     return {
         "ready": True, "bar_ts": int(bars[i][0]), "close": cl, "breakout": breakout,
         "exit_long": cl < lo_x, "exit_short": cl > hi_x, "atr": _atr(bars, atr_n),
-        # уровни на завтра: канал считается с сегодняшним баром
+        # уровни на следующий бар: канал считается с текущим баром
         "next_entry_high": max(float(b[2]) for b in bars[i - entry_n + 1:i + 1]),
         "next_entry_low": min(float(b[3]) for b in bars[i - entry_n + 1:i + 1]),
         "next_exit_high": max(float(b[2]) for b in bars[i - exit_n + 1:i + 1]),
@@ -105,20 +166,66 @@ def daily_signal(bars: list, *, entry_n: int, exit_n: int, atr_n: int) -> dict:
     }
 
 
-class DonchianEngine:
-    """Синглтон: состояние в памяти, источник правды — строка БД."""
+bar_signal = daily_signal
 
-    _inst = None
 
-    def __new__(cls, market=None):
-        if cls._inst is None:
-            cls._inst = super().__new__(cls)
-            cls._inst._init(market)
-        elif market is not None:
-            cls._inst.market = market
-        return cls._inst
+def variant_bars_needed(variant: str) -> int:
+    """Сколько закрытых баров нужно варианту, чтобы индикатор не зависел от
+    начала окна: EMA200 — тройной период, ADX — сглаживание Уайлдера."""
+    return {"ema200": 600, "adx20": 200}.get(variant, 0)
 
-    def _init(self, market):
+
+def variant_indicators(bars: list, variant: str) -> dict:
+    if variant == "ema200":
+        from services.vol_trend_test import ema
+
+        closes = [float(b[4]) for b in bars]
+        return {"close": closes, "ema200": ema(closes, 200)}
+    if variant == "adx20":
+        from services.donchian_portfolio import adx
+
+        return {"adx": adx(bars, 14)}
+    return {}
+
+
+def variant_pass(variant: str, ind: dict, bars: list, i: int, side: str, tf_ms: int) -> bool:
+    """Пропускает ли вариант пробой на ЗАКРЫТОМ баре i. Индикатора ещё нет
+    (истории меньше окна) — не пропускает: вход без фильтра — другой вариант."""
+    if variant in (None, "", "none"):
+        return True
+    if variant == "ema200":
+        v = ind["ema200"][i]
+        cl = ind["close"][i]
+        return v is not None and (cl > v if side == "long" else cl < v)
+    if variant == "adx20":
+        v = ind["adx"][i]
+        return v is not None and v >= 20.0
+    if variant == "liquid_hours":
+        hour = datetime.fromtimestamp((int(bars[i][0]) + int(tf_ms)) / 1000, tz=timezone.utc).hour
+        return LIQUID_HOURS_UTC[0] <= hour < LIQUID_HOURS_UTC[1]
+    raise ValueError(f"unknown variant: {variant}")
+
+
+# ── книга ───────────────────────────────────────────────────────────────────
+
+def _empty_live_state() -> dict:
+    return {"halt": None, "order_failures": 0, "dry_run": [], "gaps": [],
+            "peak": None, "start_capital": None, "stale_stops": [],
+            "last_mode": None, "last_blockers": [],
+            "ledgers": {"dry_run": {"realized": 0.0, "funding": 0.0, "closed": 0},
+                        "live": {"realized": 0.0, "funding": 0.0, "closed": 0, "fees": 0.0}}}
+
+
+class DonchianBook:
+    """Книга Дончиана на одном таймфрейме: состояние в памяти, источник
+    правды — строка БД."""
+
+    def __init__(self, tf: str = "1d", market=None):
+        if tf not in TF_MS:
+            raise ValueError(f"unknown timeframe: {tf}")
+        self.tf = tf
+        self.tf_ms = TF_MS[tf]
+        self.row_id = ROW_IDS[tf]
         self.market = market
         self.auto = bool(_cfg("DONCHIAN_AUTO_START", True))
         self.equity_start = float(_cfg("DONCHIAN_START_EQUITY_USDT", 0) or _cfg("RISK_EQUITY_USDT", 300.0))
@@ -131,14 +238,22 @@ class DonchianEngine:
         self.skipped: list[dict] = []
         self.last_stop_check = 0.0
         self.bad_until: dict[str, int] = {}   # символ без данных: пауза (мс)
+        self.validation: dict = {}            # вердикты проверки по группам и вариантам
+        self.live_state: dict = _empty_live_state()
+        self._alerts: list[dict] = []
         self._load()
+
+    @property
+    def variant(self) -> str:
+        return variant_for(self.tf)
 
     # ── персист ─────────────────────────────────────────────────────────────
     def _blob(self) -> dict:
-        return {"equity_start": self.equity_start, "realized": self.realized,
+        return {"tf": self.tf, "equity_start": self.equity_start, "realized": self.realized,
                 "funding_paid": self.funding_paid, "positions": self.positions,
                 "last_bar": self.last_bar, "watch": self.watch, "skipped": self.skipped[-100:],
-                "last_stop_check": self.last_stop_check}
+                "last_stop_check": self.last_stop_check, "validation": self.validation,
+                "live": self.live_state}
 
     def _load(self):
         try:
@@ -147,7 +262,7 @@ class DonchianEngine:
 
             db = SessionLocal()
             try:
-                row = db.get(Row, _ROW_ID)
+                row = db.get(Row, self.row_id)
                 if row is not None:
                     self.auto = bool(row.enabled)
                     b = dict(row.cycles or {})
@@ -159,6 +274,8 @@ class DonchianEngine:
                     self.watch = dict(b.get("watch") or {})
                     self.skipped = list(b.get("skipped") or [])
                     self.last_stop_check = float(b.get("last_stop_check", 0.0))
+                    self.validation = dict(b.get("validation") or {})
+                    self.live_state = _merge_live_state(b.get("live"))
                     self.history = list(row.history or [])[-500:]
             finally:
                 db.close()
@@ -172,9 +289,9 @@ class DonchianEngine:
 
             db = SessionLocal()
             try:
-                row = db.get(Row, _ROW_ID)
+                row = db.get(Row, self.row_id)
                 if row is None:
-                    row = Row(id=_ROW_ID)
+                    row = Row(id=self.row_id)
                     db.add(row)
                 row.enabled = bool(self.auto)
                 row.cycles = self._blob()
@@ -196,12 +313,35 @@ class DonchianEngine:
         return self.market
 
     def _price(self, symbol: str) -> float:
-        return float(self._mkt().snapshot(symbol)["last"])
+        # Тикер без 200 свечей: snapshot() тянет и их, а книге нужна одна цена.
+        mkt = self._mkt()
+        light = getattr(mkt, "ticker_snapshot", None)
+        snap = light(symbol) if callable(light) else mkt.snapshot(symbol)
+        return float(snap["last"])
 
-    def _closed_daily(self, symbol: str, now_ms: int) -> list:
-        n = int(_cfg("DONCHIAN_ENTRY_N", 20)) + int(_cfg("DONCHIAN_ATR_N", 20)) + 10
-        bars = self._mkt().ohlcv_since(symbol, "1d", now_ms - (n + 5) * DAY_MS, n + 10) or []
-        return [b for b in bars if int(b[0]) + DAY_MS <= now_ms]
+    def _bars_needed(self) -> int:
+        base = int(_cfg("DONCHIAN_ENTRY_N", 20)) + int(_cfg("DONCHIAN_ATR_N", 20)) + 10
+        return max(base, variant_bars_needed(self.variant))
+
+    def _closed_bars(self, symbol: str, now_ms: int) -> list:
+        """Закрытые бары таймфрейма книги, с подкачкой страниц для длинных
+        окон (EMA200 — 600 баров при странице биржи в 100–300)."""
+        tf = self.tf_ms
+        need = self._bars_needed()
+        cursor = now_ms - (need + 5) * tf
+        got: dict[int, list] = {}
+        for _ in range(10):
+            batch = self._mkt().ohlcv_since(symbol, self.tf, cursor, min(need + 10, 300)) or []
+            batch = [b for b in batch if int(b[0]) >= cursor]
+            if not batch:
+                break
+            for b in batch:
+                got[int(b[0])] = b
+            nxt = int(batch[-1][0]) + tf
+            if nxt <= cursor or nxt >= now_ms or len(batch) < 50:
+                break
+            cursor = nxt
+        return [got[k] for k in sorted(got) if k + tf <= now_ms]
 
     @staticmethod
     def _cost_pct(symbol: str) -> float:
@@ -209,98 +349,271 @@ class DonchianEngine:
 
         return float(tp_reachability.round_trip_cost_pct(symbol))
 
+    def _pause_ms(self) -> int:
+        """Пауза символа без данных: 6 ч у дневки, у младших ТФ короче."""
+        return int(min(6 * 3_600_000, max(4 * self.tf_ms, 900_000)))
+
     # ── счёт ────────────────────────────────────────────────────────────────
-    def _unrealized(self, prices: dict[str, float]) -> float:
+    @staticmethod
+    def _mode(p: dict) -> str:
+        return str(p.get("mode") or "paper")
+
+    def _unrealized(self, prices: dict[str, float], mode: str = "paper") -> float:
         tot = 0.0
         for sym, p in self.positions.items():
+            if self._mode(p) != mode:
+                continue
             px = prices.get(sym, p.get("mark", p["entry"]))
             mv = (px - p["entry"]) / p["entry"] if p["side"] == "long" else (p["entry"] - px) / p["entry"]
             tot += p["notional"] * mv
         return tot
 
     def equity(self, prices: dict[str, float] | None = None) -> float:
-        return self.equity_start + self.realized + self._unrealized(prices or {})
+        """Виртуальный капитал бумажной книги."""
+        return self.equity_start + self.realized + self._unrealized(prices or {}, "paper")
 
-    def _open(self, symbol: str, side: str, price: float, atr_val: float, bar_ts: int, prices: dict) -> dict | None:
-        risk_pct = float(_cfg("DONCHIAN_RISK_PCT", 2.0)) / 100.0
+    def _skip(self, symbol: str, side: str, reason: str, **extra) -> None:
+        self.skipped.append({"symbol": symbol, "side": side, "reason": reason, "at": _now_iso(), **extra})
+
+    def _alert(self, title: str, body: str) -> None:
+        self._alerts.append({"title": title, "body": body})
+
+    def _ledger(self, mode: str) -> dict:
+        return self.live_state["ledgers"].setdefault(mode, {"realized": 0.0, "funding": 0.0, "closed": 0})
+
+    def _open(self, symbol: str, side: str, price: float, atr_val: float, bar_ts: int, prices: dict,
+              now_ms: int | None = None) -> dict | None:
+        """Вход по пробою. Режим — от правила перехода (donchian_live). Не
+        вышло исполнить выше бумаги (капитал не прочитан, биржа отклонила бы,
+        конверт полон, ордер не прошёл) — сделка остаётся на бумаге: запись
+        стратегии не теряет сделок из-за исполнения, а причина видна в
+        skipped и в доказательствах dry_run."""
+        from services import donchian_live as dl
+
+        mode = dl.entry_mode(self, symbol)
+        pos = self._try_open(symbol, side, price, atr_val, bar_ts, prices, now_ms, mode)
+        if pos is None and mode != "paper":
+            pos = self._try_open(symbol, side, price, atr_val, bar_ts, prices, now_ms, "paper")
+        if pos is not None and pos.get("unprotected"):
+            # Стоп на бирже не встал и после повтора: позиция без защиты на
+            # недели недопустима — выходим сразу, книгу останавливаем.
+            dl.halt(self, "stop_order_failed", f"{symbol}: стоп на бирже не поставлен")
+            self._close(symbol, price, "stop_order_failed")
+            return None
+        return pos
+
+    def _try_open(self, symbol: str, side: str, price: float, atr_val: float, bar_ts: int, prices: dict,
+                  now_ms: int | None, mode: str) -> dict | None:
+        from services import donchian_live as dl
+
+        risk_pct = float(_cfg("DONCHIAN_RISK_PCT", 1.0)) / 100.0
         stop_dist = float(_cfg("DONCHIAN_STOP_ATR", 2.0)) * atr_val
         if stop_dist <= 0 or price <= 0:
             return None
-        eq = self.equity(prices)
-        risk_usd = risk_pct * eq
+        cap, cap_info = dl.sizing_capital(self, mode, prices)
+        if not cap or cap <= 0:
+            self._skip(symbol, side, "capital_unavailable", mode=mode, **cap_info)
+            if mode == "dry_run":
+                dl.record_dry_run(self, {"kind": "entry", "tf": self.tf, "symbol": symbol, "side": side,
+                                         "would_reject": "capital_unavailable",
+                                         "sizing_source": cap_info.get("source")})
+            return None
+        risk_usd = risk_pct * cap
         notional = risk_usd / (stop_dist / price)
-        gross = sum(p["notional"] for p in self.positions.values())
+        gross = sum(p["notional"] for p in self.positions.values() if self._mode(p) == mode)
         lev = float(_cfg("DONCHIAN_MAX_LEVERAGE", 10.0))
-        if gross + notional > lev * eq:
-            self.skipped.append({"symbol": symbol, "side": side, "reason": "max_leverage",
-                                 "at": _now_iso(), "notional": round(notional, 4)})
+        if gross + notional > lev * cap:
+            self._skip(symbol, side, "max_leverage", notional=round(notional, 4), mode=mode)
             return None
         stop = price - stop_dist if side == "long" else price + stop_dist
+        now_ms = int(now_ms or time.time() * 1000)
+        bar = _stop_bar_ms(self.tf)
         pos = {"symbol": symbol, "side": side, "entry": price, "stop": stop, "notional": notional,
-               "qty": notional / price, "risk_usd": risk_usd, "equity_at_entry": eq,
+               "qty": notional / price, "risk_usd": risk_usd, "equity_at_entry": cap,
                "opened_at": _now_iso(), "signal_bar_ts": bar_ts, "atr": atr_val,
-               "stop_pct": round(stop_dist / price * 100, 4), "funding_usd": 0.0, "mark": price,
-               "group": _group(symbol)}
+               "stop_pct": round(stop_dist / price * 100, 4), "stop_dist": stop_dist,
+               "funding_usd": 0.0, "mark": price, "group": _group(symbol),
+               "mode": mode, "tf": self.tf, "variant": self.variant, "ref_entry": price,
+               "sizing_source": cap_info.get("source"),
+               # Стопы проверяются со свечи, в которой случился вход: свечи до
+               # входа не про эту позицию (прежде брались последние 10 минут).
+               "stop_checked_ms": now_ms // bar * bar}
+        if mode != "paper":
+            res = dl.execute_open(self, pos, cap)
+            if not res.get("ok"):
+                self._skip(symbol, side, res.get("reason") or "order_failed", mode=mode,
+                           detail=str(res.get("error") or "")[:200])
+                return None
+            pos.update(res.get("position") or {})
         self.positions[symbol] = pos
         return pos
 
-    def _close(self, symbol: str, price: float, reason: str) -> dict:
-        p = self.positions.pop(symbol)
-        mv = (price - p["entry"]) / p["entry"] if p["side"] == "long" else (p["entry"] - price) / p["entry"]
-        gross = p["notional"] * mv
-        cost = p["notional"] * self._cost_pct(symbol) / 100
+    def _close(self, symbol: str, price: float, reason: str, fill: dict | None = None) -> dict | None:
+        """Закрыть позицию книги. У dry_run/live сначала путь ордера:
+        live-ордер не исполнился — позиция остаётся (pending_exit), выход
+        повторится при следующей проверке стопов."""
+        p = self.positions[symbol]
+        mode = self._mode(p)
+        if mode != "paper" and fill is None:
+            from services import donchian_live as dl
+
+            fill = dl.execute_close(self, p, price, reason)
+            if not fill.get("ok"):
+                prev = p.get("pending_exit") or {}
+                p["pending_exit"] = {"reason": reason, "since": prev.get("since") or _now_iso(),
+                                     "error": str(fill.get("error") or "")[:200]}
+                return None
+        self.positions.pop(symbol)
+        fill = fill or {}
+        exit_px = float(fill.get("exit") or price)
+        model_exit = float(fill.get("model_exit") or price)
+        cost_pct = self._cost_pct(symbol)
+        funding = float(p.get("funding_usd", 0.0))
+        r_model = None
+        if mode == "live":
+            qty = float(p["qty"])
+            sign = 1.0 if p["side"] == "long" else -1.0
+            gross = qty * (exit_px - p["entry"]) * sign
+            fee_out = fill.get("fee")
+            if fee_out is None:
+                fee_out = qty * exit_px * cost_pct / 100 / 2
+            fee_in = p.get("fee_in")
+            if fee_in is None:
+                fee_in = qty * p["entry"] * cost_pct / 100 / 2
+            cost = float(fee_in) + float(fee_out)
+            # бумажный двойник: вход и выход по ценам решения, издержки — модель
+            ref_entry = float(p.get("ref_entry") or p["entry"])
+            n_ref = qty * ref_entry
+            mv_ref = (model_exit - ref_entry) / ref_entry * sign
+            risk_ref = qty * float(p.get("stop_dist") or abs(p["entry"] - p["stop"]))
+            if risk_ref:
+                r_model = (n_ref * mv_ref - n_ref * cost_pct / 100 - funding) / risk_ref
+        else:
+            mv = (exit_px - p["entry"]) / p["entry"] if p["side"] == "long" else (p["entry"] - exit_px) / p["entry"]
+            gross = p["notional"] * mv
+            cost = p["notional"] * cost_pct / 100
         pnl = gross - cost
-        self.realized += pnl
+        if mode == "paper":
+            self.realized += pnl
+        else:
+            led = self._ledger(mode)
+            led["realized"] = float(led.get("realized", 0.0)) + pnl
+            led["closed"] = int(led.get("closed", 0)) + 1
+            if mode == "live":
+                led["fees"] = float(led.get("fees", 0.0)) + cost
+        r = round((pnl - funding) / p["risk_usd"], 4) if p["risk_usd"] else None
         rec = {**{k: p[k] for k in ("symbol", "side", "entry", "stop", "notional", "risk_usd", "opened_at",
                                     "stop_pct")},
-               "exit": price, "closed_at": _now_iso(), "reason": reason,
-               "pnl_usdt": round(pnl - p.get("funding_usd", 0.0), 6), "funding_usdt": round(p.get("funding_usd", 0.0), 6),
+               "exit": exit_px, "closed_at": _now_iso(), "reason": reason,
+               "pnl_usdt": round(pnl - funding, 6), "funding_usdt": round(funding, 6),
                "cost_usdt": round(cost, 6), "group": p.get("group") or _group(symbol),
-               "r": round((pnl - p.get("funding_usd", 0.0)) / p["risk_usd"], 4) if p["risk_usd"] else None}
+               "r": r, "mode": mode, "tf": self.tf, "variant": p.get("variant") or "none"}
+        if mode == "live":
+            rec["r_model"] = round(r_model, 4) if r_model is not None else None
+            rec["exit_source"] = fill.get("source")
+            if r is not None and r_model is not None:
+                gaps = list(self.live_state.get("gaps") or [])
+                gaps.append(round(r - r_model, 4))
+                self.live_state["gaps"] = gaps[-200:]
         self.history.append(rec)
         return rec
+
+    def _charge_funding(self, p: dict, fund_per_bar: float) -> None:
+        """Funding лонгу за бар — в счёт режима позиции (как в бэктесте)."""
+        if p["side"] != "long":
+            return
+        f = p["notional"] * fund_per_bar
+        p["funding_usd"] = p.get("funding_usd", 0.0) + f
+        mode = self._mode(p)
+        if mode == "paper":
+            self.realized -= f
+            self.funding_paid += f
+        else:
+            led = self._ledger(mode)
+            led["realized"] = float(led.get("realized", 0.0)) - f
+            led["funding"] = float(led.get("funding", 0.0)) + f
 
     # ── тик ─────────────────────────────────────────────────────────────────
     def has_work(self) -> bool:
         return bool(_cfg("DONCHIAN_ENABLED", True)) and (self.auto or bool(self.positions))
 
-    def tick(self, now_ms: int | None = None) -> dict:
-        out = {"opened": [], "closed": [], "skipped": [], "errors": [], "bars": 0}
+    def _stop_check_due(self) -> bool:
+        every = float(_cfg("DONCHIAN_STOP_CHECK_SEC", 300))
+        if stop_tf(self.tf) == "1m":
+            every = min(every, 60.0)
+        return time.time() - self.last_stop_check >= every
+
+    def _check_stops(self, now_ms: int, out: dict) -> None:
+        from services import donchian_live as dl
+
+        tf = stop_tf(self.tf)
+        bar = _stop_bar_ms(self.tf)
+        for sym in list(self.positions):
+            p = self.positions[sym]
+            try:
+                if p.get("pending_exit"):
+                    rec = self._close(sym, self._price(sym), p["pending_exit"].get("reason") or "exit_retry")
+                    if rec:
+                        out["closed"].append(rec)
+                    continue
+                since = int(p.get("stop_checked_ms") or 0) or (now_ms - 2 * bar)
+                bars = self._mkt().ohlcv_since(sym, tf, since, 300) or []
+                for b in bars:
+                    if int(b[0]) < since or int(b[0]) + bar > now_ms:
+                        continue
+                    o, h, l = float(b[1]), float(b[2]), float(b[3])
+                    hit = (l <= p["stop"]) if p["side"] == "long" else (h >= p["stop"])
+                    p["stop_checked_ms"] = int(b[0]) + bar
+                    p["mark"] = float(b[4])
+                    if hit:
+                        px = min(o, p["stop"]) if p["side"] == "long" else max(o, p["stop"])
+                        # Live: стоп стоит на бирже. Касание по свечам — повод
+                        # сверить: биржевой сработал → цена его исполнения;
+                        # позиция ещё жива → рыночный выход (страховка).
+                        rec = dl.on_stop_hit(self, sym, px) if self._mode(p) == "live" else self._close(sym, px, "stop")
+                        if rec:
+                            out["closed"].append(rec)
+                        break
+            except Exception as exc:  # noqa: BLE001
+                out["errors"].append({"symbol": sym, "stage": "stop", "error": str(exc)[:200]})
+        # сверка live-позиций с биржей: стоп сработал между проверками,
+        # ликвидация, ручное вмешательство, стоп пропал
+        try:
+            out["closed"].extend(dl.reconcile(self))
+        except Exception as exc:  # noqa: BLE001
+            out["errors"].append({"stage": "reconcile", "error": str(exc)[:200]})
+        self.last_stop_check = time.time()
+
+    def tick(self, now_ms: int | None = None, allow_entries: bool = True) -> dict:
+        from services import donchian_live as dl
+
+        out = {"tf": self.tf, "opened": [], "closed": [], "skipped": [], "errors": [], "bars": 0, "alerts": []}
         now_ms = int(now_ms or time.time() * 1000)
         entry_n, exit_n = int(_cfg("DONCHIAN_ENTRY_N", 20)), int(_cfg("DONCHIAN_EXIT_N", 10))
         atr_n = int(_cfg("DONCHIAN_ATR_N", 20))
-        fund = float(_cfg("DONCHIAN_FUNDING_PER_DAY_PCT", 0.03)) / 100.0
+        fund_per_bar = float(_cfg("DONCHIAN_FUNDING_PER_DAY_PCT", 0.03)) / 100.0 * self.tf_ms / DAY_MS
+        max_late_h = float(_cfg("DONCHIAN_MAX_LATE_ENTRY_HOURS", 6.0)) * self.tf_ms / DAY_MS
+        variant = self.variant
         with _LOCK:
             prices: dict[str, float] = {}
-            # 1) стопы внутри дня — по 5m-свечам с прошлой проверки
-            if self.positions and time.time() - self.last_stop_check >= float(_cfg("DONCHIAN_STOP_CHECK_SEC", 300)):
-                for sym in list(self.positions):
-                    p = self.positions[sym]
-                    try:
-                        since = int(p.get("stop_checked_ms") or 0) or (now_ms - 2 * BAR_5M)
-                        bars = self._mkt().ohlcv_since(sym, "5m", since, 300) or []
-                        for b in bars:
-                            if int(b[0]) < since or int(b[0]) + BAR_5M > now_ms:
-                                continue
-                            o, h, l = float(b[1]), float(b[2]), float(b[3])
-                            hit = (l <= p["stop"]) if p["side"] == "long" else (h >= p["stop"])
-                            p["stop_checked_ms"] = int(b[0]) + BAR_5M
-                            p["mark"] = float(b[4])
-                            if hit:
-                                px = min(o, p["stop"]) if p["side"] == "long" else max(o, p["stop"])
-                                out["closed"].append(self._close(sym, px, "stop"))
-                                break
-                    except Exception as exc:  # noqa: BLE001
-                        out["errors"].append({"symbol": sym, "stage": "stop", "error": str(exc)[:200]})
-                self.last_stop_check = time.time()
-            # 2) новые закрытые дневки
+            # 1) стопы и сверка с биржей
+            if self.positions and self._stop_check_due():
+                self._check_stops(now_ms, out)
+            try:
+                dl.housekeeping(self)
+            except Exception as exc:  # noqa: BLE001
+                out["errors"].append({"stage": "housekeeping", "error": str(exc)[:200]})
+            # 2) новые закрытые бары
             for sym in _symbols():
                 if now_ms < self.bad_until.get(sym, 0):
                     continue
+                last = self.last_bar.get(sym)
+                if last is not None and now_ms < last + 2 * self.tf_ms:
+                    continue                       # следующий бар ещё не закрылся
                 try:
-                    bars = self._closed_daily(sym, now_ms)
+                    bars = self._closed_bars(sym, now_ms)
                     if not bars:
-                        self.bad_until[sym] = now_ms + 6 * 3_600_000   # нет данных: не долбим 6 ч
+                        self.bad_until[sym] = now_ms + self._pause_ms()   # нет данных: не долбим
                         continue
                     last_ts = int(bars[-1][0])
                     if self.last_bar.get(sym) == last_ts:
@@ -310,38 +623,58 @@ class DonchianEngine:
                     out["bars"] += 1
                     if not sig.get("ready"):
                         continue
-                    self.watch[sym] = {k: sig[k] for k in ("bar_ts", "close", "breakout", "atr", "next_entry_high",
-                                                          "next_entry_low", "next_exit_high", "next_exit_low")}
+                    if sig["breakout"] and variant != "none":
+                        ind = variant_indicators(bars, variant)
+                        sig["variant_pass"] = variant_pass(variant, ind, bars, len(bars) - 1,
+                                                           sig["breakout"], self.tf_ms)
+                    self.watch[sym] = {k: sig.get(k) for k in ("bar_ts", "close", "breakout", "atr", "next_entry_high",
+                                                              "next_entry_low", "next_exit_high", "next_exit_low",
+                                                              "variant_pass")}
+                    pos = self.positions.get(sym)
+                    if pos is None and not (sig["breakout"] in _sides() and sig["atr"]):
+                        continue                   # ни позиции, ни пробоя — цена не нужна
                     price = self._price(sym)
                     prices[sym] = price
-                    pos = self.positions.get(sym)
                     if pos is not None:
-                        if pos["side"] == "long":                    # funding за прошедшие сутки
-                            f = pos["notional"] * fund
-                            pos["funding_usd"] = pos.get("funding_usd", 0.0) + f
-                            self.realized -= f
-                            self.funding_paid += f
+                        self._charge_funding(pos, fund_per_bar)       # funding за прошедший бар
                         pos["mark"] = price
                         if (pos["side"] == "long" and sig["exit_long"]) or (pos["side"] == "short" and sig["exit_short"]):
-                            out["closed"].append(self._close(sym, price, "channel_exit"))
+                            rec = self._close(sym, price, "channel_exit")
+                            if not rec:
+                                out["errors"].append({"symbol": sym, "stage": "exit", "error": "exit_order_failed"})
+                                continue
+                            out["closed"].append(rec)
                             pos = None
-                    # вход только вблизи открытия дня: после простоя/первого запуска
-                    # вчерашний пробой не догоняем — бэктест входил по открытию
-                    late_h = (now_ms - (last_ts + DAY_MS)) / 3_600_000
-                    if (pos is None and self.auto and sig["breakout"] in _sides() and sig["atr"]
-                            and late_h > float(_cfg("DONCHIAN_MAX_LATE_ENTRY_HOURS", 6.0))):
-                        self.skipped.append({"symbol": sym, "side": sig["breakout"], "reason": "late",
-                                             "late_hours": round(late_h, 2), "at": _now_iso()})
+                    if pos is not None:
+                        continue
+                    if not (self.auto and allow_entries and sig["breakout"] in _sides() and sig["atr"]):
+                        continue
+                    if variant != "none" and not sig.get("variant_pass"):
+                        self._skip(sym, sig["breakout"], f"filter_{variant}")
+                        out["skipped"].append({"symbol": sym, "side": sig["breakout"], "reason": f"filter_{variant}"})
+                        continue
+                    # вход только вблизи открытия бара: после простоя/первого
+                    # запуска вчерашний пробой не догоняем — бэктест входил по открытию
+                    late_h = (now_ms - (last_ts + self.tf_ms)) / 3_600_000
+                    if late_h > max_late_h:
+                        self._skip(sym, sig["breakout"], "late", late_hours=round(late_h, 2))
                         out["skipped"].append({"symbol": sym, "side": sig["breakout"], "reason": "late"})
-                    elif pos is None and self.auto and sig["breakout"] in _sides() and sig["atr"]:
-                        opened = self._open(sym, sig["breakout"], price, float(sig["atr"]), last_ts, prices)
-                        if opened:
-                            out["opened"].append({k: opened[k] for k in ("symbol", "side", "entry", "stop", "notional")})
-                        else:
-                            out["skipped"].append({"symbol": sym, "side": sig["breakout"]})
+                        continue
+                    opened = self._open(sym, sig["breakout"], price, float(sig["atr"]), last_ts, prices, now_ms)
+                    if opened:
+                        out["opened"].append({k: opened.get(k) for k in ("symbol", "side", "entry", "stop",
+                                                                          "notional", "mode")})
+                    else:
+                        out["skipped"].append({"symbol": sym, "side": sig["breakout"],
+                                               "reason": self.skipped[-1]["reason"] if self.skipped else None})
                 except Exception as exc:  # noqa: BLE001
-                    self.bad_until[sym] = now_ms + 6 * 3_600_000
-                    out["errors"].append({"symbol": sym, "stage": "daily", "error": str(exc)[:200]})
+                    self.bad_until[sym] = now_ms + self._pause_ms()
+                    out["errors"].append({"symbol": sym, "stage": "bar", "error": str(exc)[:200]})
+            try:
+                dl.after_tick(self, prices)
+            except Exception as exc:  # noqa: BLE001
+                out["errors"].append({"stage": "live_rules", "error": str(exc)[:200]})
+            out["alerts"], self._alerts = list(self._alerts), []
             self._save()
         return out
 
@@ -350,7 +683,7 @@ class DonchianEngine:
         with _LOCK:
             self.auto = bool(enabled)
             self._save()
-            return {"auto": self.auto}
+            return {"tf": self.tf, "auto": self.auto}
 
     def close_position(self, symbol: str, reason: str = "manual") -> dict:
         with _LOCK:
@@ -358,7 +691,17 @@ class DonchianEngine:
                 raise ValueError("позиции нет")
             rec = self._close(symbol, self._price(symbol), reason)
             self._save()
+            if rec is None:
+                raise RuntimeError("ордер выхода не исполнился — повтор при следующей проверке")
             return rec
+
+    def record_validation(self, group: str, variant: str, verdict: dict) -> None:
+        """Вердикт проверки ячейки (таймфрейм, группа, вариант) — из donchian_tf_test."""
+        with _LOCK:
+            self.validation.setdefault(group, {})[variant] = {
+                "verdict": verdict.get("verdict"), "rule": rule_params(), "at": _now_iso(),
+                "checks": verdict.get("checks")}
+            self._save()
 
     # ── снимок ──────────────────────────────────────────────────────────────
     @staticmethod
@@ -371,7 +714,19 @@ class DonchianEngine:
                       "sum_r": round(sum(rs), 4) if rs else 0.0}
         return out
 
+    @staticmethod
+    def _by_key(closed: list, key: str, values: tuple) -> dict:
+        out: dict = {}
+        for v in values:
+            rs = [h["r"] for h in closed if h.get("r") is not None and (h.get(key) or values[0]) == v]
+            if rs:
+                out[v] = {"closed": len(rs), "wins": sum(1 for r in rs if r > 0),
+                          "avg_r": round(sum(rs) / len(rs), 4), "sum_r": round(sum(rs), 4)}
+        return out
+
     def snapshot(self, with_prices: bool = True) -> dict:
+        from services import donchian_live as dl
+
         with _LOCK:
             prices = {}
             if with_prices:
@@ -390,28 +745,110 @@ class DonchianEngine:
                 exit_lvl = watch.get("next_exit_low") if p["side"] == "long" else watch.get("next_exit_high")
                 pos.append({**{k: p[k] for k in ("symbol", "side", "entry", "stop", "notional", "risk_usd",
                                                  "opened_at", "stop_pct")}, "group": p.get("group") or _group(sym),
-                            "mark": px, "unrealized_usdt": round(upnl, 6),
+                            "mark": px, "unrealized_usdt": round(upnl, 6), "mode": self._mode(p),
                             "r_open": round((upnl - p.get("funding_usd", 0.0)) / p["risk_usd"], 3) if p["risk_usd"] else None,
-                            "funding_usdt": round(p.get("funding_usd", 0.0), 6), "channel_exit_level": exit_lvl})
+                            "funding_usdt": round(p.get("funding_usd", 0.0), 6), "channel_exit_level": exit_lvl,
+                            "stop_on_exchange": bool(p.get("stop_order_id")) if self._mode(p) == "live" else None,
+                            "pending_exit": p.get("pending_exit")})
             closed = self.history
             rs = [h["r"] for h in closed if h.get("r") is not None]
+            paper_gross = sum(p["notional"] for p in self.positions.values() if self._mode(p) == "paper")
             return {
+                "tf": self.tf, "variant": self.variant,
                 "enabled": bool(_cfg("DONCHIAN_ENABLED", True)), "auto": self.auto,
+                "active": self.tf in active_timeframes(),
                 "rule": {"entry_n": _cfg("DONCHIAN_ENTRY_N", 20), "exit_n": _cfg("DONCHIAN_EXIT_N", 10),
                          "atr_n": _cfg("DONCHIAN_ATR_N", 20), "stop_atr": _cfg("DONCHIAN_STOP_ATR", 2.0),
-                         "risk_pct": _cfg("DONCHIAN_RISK_PCT", 2.0), "sides": list(_sides()),
-                         "max_leverage": _cfg("DONCHIAN_MAX_LEVERAGE", 10.0)},
+                         "risk_pct": _cfg("DONCHIAN_RISK_PCT", 1.0), "sides": list(_sides()),
+                         "max_leverage": _cfg("DONCHIAN_MAX_LEVERAGE", 10.0), "timeframe": self.tf,
+                         "variant": self.variant},
                 "equity": {"start": round(self.equity_start, 4), "current": round(eq, 4),
                            "realized": round(self.realized, 4), "unrealized": round(eq - self.equity_start - self.realized, 4),
                            "funding_paid": round(self.funding_paid, 4),
                            "return_pct": round((eq / self.equity_start - 1) * 100, 3) if self.equity_start else None,
-                           "notional_to_equity": round(sum(p["notional"] for p in self.positions.values()) / eq, 3) if eq > 0 else None},
+                           "notional_to_equity": round(paper_gross / eq, 3) if eq > 0 else None},
                 "positions": pos, "watch": self.watch,
                 "history": list(reversed(closed[-100:])),
                 "totals": {"closed": len(closed), "wins": sum(1 for r in rs if r > 0),
                            "avg_r": round(sum(rs) / len(rs), 4) if rs else None,
                            "sum_r": round(sum(rs), 4) if rs else 0.0},
                 "by_group": self._by_group(closed),
+                "by_mode": self._by_key(closed, "mode", ("paper", "dry_run", "live")),
+                "by_side": self._by_key(closed, "side", ("long", "short")),
                 "unavailable": sorted(s for s, u in self.bad_until.items() if u > int(time.time() * 1000)),
                 "skipped": list(reversed(self.skipped[-20:])),
+                "validation": self.validation,
+                "live": dl.status(self, prices),
             }
+
+
+def _merge_live_state(stored) -> dict:
+    """Состояние live из строки БД поверх пустого: новые ключи — дефолтом."""
+    live = _empty_live_state()
+    stored = dict(stored or {})
+    ledgers = live["ledgers"]
+    for k, v in (stored.get("ledgers") or {}).items():
+        ledgers.setdefault(k, {}).update(v or {})
+    live.update({k: v for k, v in stored.items() if k != "ledgers"})
+    live["ledgers"] = ledgers
+    return live
+
+
+class DonchianEngine(DonchianBook):
+    """Дневная книга — синглтон (как до 10.12: строка id=3, те же ключи)."""
+
+    _inst = None
+
+    def __new__(cls, market=None):
+        if cls._inst is None:
+            inst = object.__new__(cls)
+            DonchianBook.__init__(inst, "1d", market)
+            cls._inst = inst
+        elif market is not None:
+            cls._inst.market = market
+        return cls._inst
+
+    def __init__(self, market=None):  # инициализация — в __new__
+        pass
+
+
+_BOOKS: dict[str, DonchianBook] = {}
+
+
+def get_book(tf: str, market=None) -> DonchianBook:
+    """Книга таймфрейма (одна на процесс)."""
+    if tf not in TF_MS:
+        raise ValueError(f"unknown timeframe: {tf}")
+    if tf == "1d":
+        return DonchianEngine(market)
+    with _LOCK:
+        book = _BOOKS.get(tf)
+        if book is None:
+            book = DonchianBook(tf, market)
+            _BOOKS[tf] = book
+        elif market is not None:
+            book.market = market
+        return book
+
+
+def books_to_tick(market=None) -> list[tuple[DonchianBook, bool]]:
+    """(книга, можно ли новые входы): активные книги + неактивные с открытыми
+    позициями — их доводят до выхода без новых входов."""
+    active = set(active_timeframes())
+    out = []
+    for tf in TIMEFRAMES:
+        book = get_book(tf, market)
+        if tf in active:
+            out.append((book, True))
+        elif book.positions:
+            out.append((book, False))
+    return out
+
+
+def loaded_books() -> list[DonchianBook]:
+    """Книги, уже созданные в этом процессе (без чтения БД)."""
+    out: list[DonchianBook] = []
+    if DonchianEngine._inst is not None:
+        out.append(DonchianEngine._inst)
+    out.extend(_BOOKS.values())
+    return out

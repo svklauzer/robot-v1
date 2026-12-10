@@ -94,6 +94,20 @@ class LiveExecutor:
     def is_live(cls) -> bool:
         return cls.effective_mode() == "live"
 
+    def _resolve_mode(self, mode: str | None) -> str:
+        """Режим ордера. По умолчанию — глобальный (effective_mode).
+
+        (#donchian-live-2026-12-10) Явный режим передаёт только контур со своим
+        правилом перехода — дневной Дончиан (services/donchian_live.py): у него
+        свои блокеры, конверт и остановка, а внутридневной каскад при этом
+        остаётся на бумаге с LIVE_EXECUTION_MODE/ENABLE_LIVE_ORDERS как есть.
+        Неизвестное значение — dry_run: опечатка не должна отправить ордер.
+        """
+        if mode is None:
+            return self.effective_mode()
+        value = str(mode).lower().strip()
+        return value if value in ("off", "dry_run", "live") else "dry_run"
+
     # ── идемпотентность ────────────────────────────────────────────────────────
     @staticmethod
     def _make_client_id(purpose: str) -> str:
@@ -633,12 +647,15 @@ class LiveExecutor:
         return [s for s in (self._normalize_stop(o) for o in raw if is_robot_order(o)) if s]
 
     def stop_order_params(self, position_side: str, margin_mode: str | None, *,
-                          hedged: bool | None, market_type: str) -> tuple[str, str, dict]:
+                          hedged: bool | None, market_type: str,
+                          purpose: str = "slexch") -> tuple[str, str, dict]:
         """(сторона, номер, параметры) стоп-ордера — одни для live и dry_run.
-        ValueError — неизвестный режим маржи."""
+        ValueError — неизвестный режим маржи. `purpose` — метка в номере
+        клиента: по ней сверка отличает стопы Дончиана (dchsl) от стопов
+        внутридневных сделок."""
         close_side = self._close_side(position_side)
         mm = self.resolve_margin_mode(margin_mode)
-        client_id = self._client_order_id("slexch")
+        client_id = self._client_order_id(purpose)
         params = self.order_params(
             client_id=client_id, market_type=market_type, side=close_side,
             reduce_only=True, margin_mode=mm, hedged=hedged,
@@ -649,7 +666,7 @@ class LiveExecutor:
 
     def place_stop_order(self, symbol: str, position_side: str, contracts: float,
                          trigger_price: float, *, market_type: str,
-                         margin_mode: str | None) -> dict:
+                         margin_mode: str | None, purpose: str = "slexch") -> dict:
         """Поставить стоп-лосс на бирже. {'ok', 'order_id', 'error', ...}"""
         close_side = self._close_side(position_side)
         base = {"symbol": symbol, "side": close_side, "trigger": float(trigger_price),
@@ -662,7 +679,7 @@ class LiveExecutor:
         try:
             close_side, client_id, params = self.stop_order_params(
                 position_side, margin_mode, hedged=self.derivatives_account()["hedged"],
-                market_type=market_type)
+                market_type=market_type, purpose=purpose)
         except ValueError as exc:
             return {**base, "ok": False, "error": str(exc)}
         try:
@@ -754,7 +771,8 @@ class LiveExecutor:
                ttl_sec: float | None = None,
                reduce_only: bool = False, leverage: float | None = None,
                margin_mode: str | None = None,
-               reference_price: float | None = None, purpose: str = "") -> OrderResult:
+               reference_price: float | None = None, purpose: str = "",
+               mode: str | None = None, equity: float | None = None) -> OrderResult:
         """Одно тело на оба типа ордера (#limit-entry-2026-09-19).
 
         Всё, что делает путь исполнения безопасным — режим маржи, режим счёта,
@@ -766,8 +784,12 @@ class LiveExecutor:
         Лимитный ордер уходит с postOnly: если он попадёт в стакан как тейкер,
         биржа его отклонит. Смысл лимитного входа в мейкерской ставке, и
         «случайно взяли по рынку» — это не тот ордер, который мы отправляли.
+
+        `mode` и `equity` — для контура со своим правилом перехода (Дончиан):
+        режим он решает сам, а потолок нотионала считается от капитала робота
+        на бирже, а не от бумажного RISK_EQUITY_USDT. По умолчанию — как было.
         """
-        mode = self.effective_mode()
+        mode = self._resolve_mode(mode)
         amount = float(amount)
         base = dict(symbol=symbol, side=side, requested_qty=amount,
                     market_type=market_type, reduce_only=reduce_only)
@@ -785,7 +807,7 @@ class LiveExecutor:
             # 300 с плечом 10 это 60 USDT вместо 600: предохранитель отклонял
             # каждый обычный ордер, и выглядело это как отказ биржи.
             cap = float(settings.max_order_notional(
-                self.effective_equity_usdt(market_type),
+                equity if equity is not None else self.effective_equity_usdt(market_type),
                 self._leverage_value(leverage)) or 0.0)
         else:
             cap = float(getattr(settings, "LIVE_MAX_ORDER_NOTIONAL_USDT", 0.0) or 0.0)
@@ -979,10 +1001,12 @@ class LiveExecutor:
     def place_market(self, symbol: str, side: str, amount: float, *, market_type: str,
                      reduce_only: bool = False, leverage: float | None = None,
                      margin_mode: str | None = None,
-                     reference_price: float | None = None, purpose: str = "") -> OrderResult:
+                     reference_price: float | None = None, purpose: str = "",
+                     mode: str | None = None, equity: float | None = None) -> OrderResult:
         return self._place(symbol, side, amount, market_type=market_type, order_type="market",
                            reduce_only=reduce_only, leverage=leverage, margin_mode=margin_mode,
-                           reference_price=reference_price, purpose=purpose)
+                           reference_price=reference_price, purpose=purpose,
+                           mode=mode, equity=equity)
 
     def place_limit(self, symbol: str, side: str, amount: float, *, market_type: str,
                     limit_price: float, ttl_sec: float,

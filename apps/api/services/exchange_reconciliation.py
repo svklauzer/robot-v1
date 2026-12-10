@@ -173,6 +173,22 @@ class ExchangeReconciliationService:
             if stop_id:
                 group["stop_ids"].add(str(stop_id))
 
+        # (#donchian-live-2026-12-10) Live-позиции дневного Дончиана — тоже
+        # позиции робота: без них их объём читался бы ручным, а их стопы —
+        # сиротами. Сверяет их со стопами сам Дончиан (services/donchian_live).
+        try:
+            from services import donchian_live
+
+            for item in donchian_live.exchange_footprint():
+                key = (item["symbol"], str(item["side"]).lower(), item["margin_mode"])
+                group = groups.setdefault(key, {"book_qty": 0.0, "signal_ids": [], "stop_ids": set()})
+                group["book_qty"] += float(item["qty"] or 0.0)
+                group["signal_ids"].append(item["tag"])
+                if item.get("stop_id"):
+                    group["stop_ids"].add(str(item["stop_id"]))
+        except Exception:  # noqa: BLE001 — сверка не падает из-за Дончиана
+            pass
+
         positions = self.client.fetch_positions() or []
 
         for (symbol, side, margin), group in groups.items():

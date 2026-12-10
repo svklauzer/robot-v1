@@ -163,7 +163,10 @@ def test_range_and_crt_undeclared_field_bug_is_fixed():
     assert "CRT_REQUIRE_TREND_ALIGN" in names
     cfg = Settings()
     assert cfg.RANGE_CONFIRMED_ONLY is True
-    assert cfg.CRT_REQUIRE_TREND_ALIGN is True
+    # (#crt-counter-trend-2026-12-10) Значение CRT_REQUIRE_TREND_ALIGN — решение
+    # владельца (10.12: false, CRT торгует и против тренда). Здесь проверяется
+    # только то, ради чего тест заведён: поле объявлено и читается булевым.
+    assert isinstance(cfg.CRT_REQUIRE_TREND_ALIGN, bool)
 
 
 def test_render_blueprint_capital_leak_entry_gates():

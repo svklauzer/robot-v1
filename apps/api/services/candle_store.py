@@ -13,7 +13,7 @@ import time
 from pathlib import Path
 
 _TF_MS = {"1m": 60_000, "5m": 300_000, "15m": 900_000, "1h": 3_600_000,
-          "4h": 14_400_000, "1d": 86_400_000}
+          "4h": 14_400_000, "1d": 86_400_000, "1w": 604_800_000}
 _MEM: dict[tuple[str, str], list] = {}
 _LOCK = threading.Lock()
 _DIR = Path("storage/candles")

@@ -33,6 +33,15 @@
 
 Без доступа к БД считаем контур «держащим» (консервативно): лучше недодать
 направленным, чем пообещать больше, чем есть.
+
+Дончиан (#donchian-live-2026-12-10)
+-----------------------------------
+Четвёртый контур — дневной Дончиан с реальными деньгами
+(services/donchian_live.py). Его доля DONCHIAN_ENVELOPE_PCT занята, пока live
+настроен (DONCHIAN_EXECUTION_MODE=live и DONCHIAN_LIVE_ENABLED) или книги
+держат live-позиции. На бумаге и в dry_run денег он не занимает, и доля
+отдаётся направленным — внутридневная бумага не меняется, пока Дончиан не в
+live. Занятость — маржа его live-позиций (изолированная маржа на бирже).
 """
 from __future__ import annotations
 
@@ -41,6 +50,7 @@ from core.config import settings
 DIRECTIONAL = "directional"
 ARB = "arb"
 GRID = "grid"
+DONCHIAN = "donchian"
 
 
 def _pct(name: str, default: float) -> float:
@@ -56,6 +66,7 @@ def configured_shares() -> dict[str, float]:
         DIRECTIONAL: _pct("CAPITAL_ENVELOPE_DIRECTIONAL_PCT", 70.0),
         ARB: _pct("CAPITAL_ENVELOPE_ARB_PCT", 20.0),
         GRID: _pct("CAPITAL_ENVELOPE_GRID_PCT", 5.0),
+        DONCHIAN: _pct("DONCHIAN_ENVELOPE_PCT", 25.0),
     }
 
 
@@ -76,6 +87,24 @@ def grid_enabled() -> bool:
     if not bool(getattr(settings, "GRID_ENABLED", False)):
         return False
     return not bool(getattr(settings, "GRID_KILL_SWITCH_ENABLED", False))
+
+
+def donchian_live_configured() -> bool:
+    """Владелец настроил Дончиану реальные деньги (настройка, не факт сделок)."""
+    mode = str(getattr(settings, "DONCHIAN_EXECUTION_MODE", "paper") or "").lower().strip()
+    timeframes = [s for s in str(getattr(settings, "DONCHIAN_LIVE_TIMEFRAMES", "") or "").split(",") if s.strip()]
+    return (bool(getattr(settings, "DONCHIAN_ENABLED", True)) and mode == "live"
+            and bool(getattr(settings, "DONCHIAN_LIVE_ENABLED", False)) and bool(timeframes))
+
+
+def _donchian_holds() -> bool:
+    """Держат ли книги Дончиана live-позиции. Неизвестно (нет БД) — держат."""
+    try:
+        from services import donchian_live
+
+        return bool(donchian_live.holds_live_positions())
+    except Exception:  # noqa: BLE001 — учёт капитала не должен ронять цикл
+        return True
 
 
 def _arb_holds(db) -> bool:
@@ -125,6 +154,13 @@ def effective_shares(db=None) -> dict[str, float]:
         shares[GRID] = 0.0
     elif not grid_enabled():
         detail[GRID] = "стоп-кран, но корзины живы — доля сохранена"
+
+    if not donchian_live_configured() and not _donchian_holds():
+        released += shares[DONCHIAN]
+        detail[DONCHIAN] = "не в live и без live-позиций — доля передана направленным"
+        shares[DONCHIAN] = 0.0
+    elif not donchian_live_configured():
+        detail[DONCHIAN] = "live выключен, но live-позиции открыты — доля сохранена"
 
     shares[DIRECTIONAL] += released
     shares["_released_pct"] = released
@@ -182,6 +218,16 @@ def used_usdt(contour: str, db=None, bot_id: int | None = None) -> float | None:
             # Считает маржу ИСПОЛНЕННЫХ уровней активных циклов — незалитые
             # уровни капитал ещё не занимают.
             return round(float(GridStore().grid_used_margin() or 0.0), 6)
+        except Exception:  # noqa: BLE001
+            return None
+
+    if contour == DONCHIAN:
+        try:
+            from services import donchian_live
+
+            # Изолированная маржа live-позиций (номинал / плечо позиции);
+            # бумага и dry_run денег не занимают.
+            return donchian_live.live_margin_usdt()
         except Exception:  # noqa: BLE001
             return None
 

@@ -853,17 +853,28 @@ async def background_grid_loop():
                         log_event(logger, logging.INFO, "grid_v2_tick", **{k: res[k] for k in ("stopped", "opened", "errors")})
         except Exception as e:  # noqa: BLE001
             log_event(logger, logging.ERROR, "grid_v2_loop_error", error_type=type(e).__name__, error=str(e))
-        # (#donchian-engine-2026-12-07) Дончиан на дневках — своя бумажная книга
+        # (#donchian-engine-2026-12-07, #donchian-universal-2026-12-10) Дончиан —
+        # книга на каждый таймфрейм из DONCHIAN_TIMEFRAMES; книга вне списка с
+        # открытыми позициями доводит их до выхода без новых входов.
+        # (#donchian-live-2026-12-10) Live-события (вход, выход, остановка,
+        # смена режима, стоп на бирже) уходят владельцу в Telegram.
         try:
             if bool(getattr(settings, "DONCHIAN_ENABLED", True)):
                 if dch is None:
-                    from services.donchian_engine import DonchianEngine
-                    dch = DonchianEngine()
-                if dch.has_work():
-                    res = await asyncio.to_thread(dch.tick)
+                    from services import donchian_engine as dch
+                for book, allow_entries in await asyncio.to_thread(dch.books_to_tick):
+                    if not book.has_work():
+                        continue
+                    res = await asyncio.to_thread(book.tick, None, allow_entries)
                     if res.get("opened") or res.get("closed") or res.get("errors"):
-                        log_event(logger, logging.INFO, "donchian_tick",
+                        log_event(logger, logging.INFO, "donchian_tick", tf=book.tf,
                                   **{k: res[k] for k in ("opened", "closed", "skipped", "errors")})
+                    for alert in res.get("alerts") or []:
+                        try:
+                            from services.signal_broadcaster import SignalBroadcaster
+                            await SignalBroadcaster().send_owner_alert(alert["title"], alert["body"])
+                        except Exception as e:  # noqa: BLE001 — алерт не роняет цикл
+                            log_event(logger, logging.WARNING, "donchian_alert_failed", error=str(e))
         except Exception as e:  # noqa: BLE001
             log_event(logger, logging.ERROR, "donchian_loop_error", error_type=type(e).__name__, error=str(e))
         await asyncio.sleep(interval)

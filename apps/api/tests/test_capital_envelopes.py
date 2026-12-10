@@ -33,8 +33,12 @@ class _BusyDB(_EmptyDB):
 
 @pytest.fixture(autouse=True)
 def _no_grid_cycles(monkeypatch):
-    """По умолчанию сетка пуста — иначе тесты зависят от файла состояния."""
+    """По умолчанию сетка пуста — иначе тесты зависят от файла состояния.
+    Дончиан (#donchian-live-2026-12-10) — тоже: не в live и без live-позиций,
+    иначе тест зависел бы от того, загружены ли книги в процессе."""
     monkeypatch.setattr(env, "_grid_holds", lambda: False)
+    monkeypatch.setattr(env, "_donchian_holds", lambda: False)
+    monkeypatch.setattr(settings, "DONCHIAN_EXECUTION_MODE", "paper", raising=False)
 
 
 def test_configured_shares_never_exceed_capital():
@@ -55,10 +59,12 @@ def test_disabled_and_empty_contours_release_share_to_directional(monkeypatch):
 
     assert shares[env.ARB] == 0.0
     assert shares[env.GRID] == 0.0
+    assert shares[env.DONCHIAN] == 0.0
     assert shares[env.DIRECTIONAL] == pytest.approx(
         env.configured_shares()[env.DIRECTIONAL]
         + env.configured_shares()[env.ARB]
         + env.configured_shares()[env.GRID]
+        + env.configured_shares()[env.DONCHIAN]
     )
 
 
@@ -73,11 +79,13 @@ def test_disabled_but_holding_keeps_its_share(monkeypatch):
     monkeypatch.setattr(settings, "GRID_ENABLED", True, raising=False)
     monkeypatch.setattr(settings, "GRID_KILL_SWITCH_ENABLED", True, raising=False)
     monkeypatch.setattr(env, "_grid_holds", lambda: True)
+    monkeypatch.setattr(env, "_donchian_holds", lambda: True)
 
     shares = env.effective_shares(db=_BusyDB())
 
     assert shares[env.ARB] == env.configured_shares()[env.ARB]
     assert shares[env.GRID] == env.configured_shares()[env.GRID]
+    assert shares[env.DONCHIAN] == env.configured_shares()[env.DONCHIAN]
     assert shares[env.DIRECTIONAL] == env.configured_shares()[env.DIRECTIONAL]
 
 
@@ -136,7 +144,7 @@ def test_used_usdt_covers_every_contour():
     остальных. None означает «посчитать нечем», 0.0 — «свободно»: путать их
     нельзя, иначе неизвестность выглядела бы как свобода.
     """
-    for contour in (env.DIRECTIONAL, env.ARB, env.GRID):
+    for contour in (env.DIRECTIONAL, env.ARB, env.GRID, env.DONCHIAN):
         value = env.used_usdt(contour, db=_EmptyDB())
         assert value is None or value >= 0.0
 
@@ -195,6 +203,21 @@ def test_no_db_is_treated_as_holding(monkeypatch):
     monkeypatch.setattr(settings, "ENABLE_FUNDING_ARB", False, raising=False)
     shares = env.effective_shares(db=None)
     assert shares[env.ARB] == env.configured_shares()[env.ARB]
+
+
+def test_no_db_keeps_the_donchian_share_too(monkeypatch):
+    """(#donchian-live-2026-12-10) Не прочитали книги Дончиана — неизвестно,
+    держат ли они live-позиции: доля остаётся за ним."""
+    from services import donchian_live
+
+    def _boom():
+        raise RuntimeError("no db")
+
+    monkeypatch.undo()
+    monkeypatch.setattr(settings, "DONCHIAN_EXECUTION_MODE", "paper", raising=False)
+    monkeypatch.setattr(donchian_live, "holds_live_positions", _boom)
+    assert env._donchian_holds() is True
+    assert env.effective_shares(db=None)[env.DONCHIAN] == env.configured_shares()[env.DONCHIAN]
 
 
 # ── капитал против экспозиции (#equity-is-margin-2026-09-20) ────────────────

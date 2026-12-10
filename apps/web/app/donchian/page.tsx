@@ -1,8 +1,12 @@
 "use client";
 
-// (#donchian-engine-2026-12-07) Дончиан 20/10 на дневках — бумажная книга.
-// Пробой 20-дневного канала → вход по открытию следующего дня, стоп 2 ATR,
-// выход — закрытие за 10-дневным каналом против позиции.
+// (#donchian-engine-2026-12-07) Дончиан 20/10 — пробой 20-барного канала →
+// вход по открытию следующего бара, стоп 2 ATR, выход — закрытие за 10-барным
+// каналом против позиции.
+// (#donchian-universal-2026-12-10) Книга на каждый таймфрейм (1w…5m) —
+// переключатель сверху; одно правило в барах своего таймфрейма.
+// (#donchian-live-2026-12-10) Исполнение — свойство позиции: бумага, dry_run
+// (путь реального ордера без отправки), live. Правило перехода — блок «Live».
 
 import { useEffect, useRef, useState } from "react";
 import AppShell from "../../components/AppShell";
@@ -14,21 +18,40 @@ const REASON: Record<string, string> = {
   stop: "стоп",
   channel_exit: "выход по каналу",
   manual: "вручную",
+  stop_order_failed: "стоп на бирже не встал",
+  exit_retry: "повтор выхода",
 };
 const SIDE: Record<string, string> = { long: "Лонг", short: "Шорт" };
+const MODE: Record<string, string> = { paper: "бумага", dry_run: "dry run", live: "LIVE" };
+const TF_LABEL: Record<string, string> = { "1w": "W1", "1d": "D1", "4h": "H4", "1h": "H1", "15m": "M15", "5m": "M5" };
+const BAR_WORD: Record<string, string> = { "1w": "недель", "1d": "дней", "4h": "баров 4h", "1h": "баров 1h", "15m": "баров 15m", "5m": "баров 5m" };
 
 export default function DonchianPage() {
+  const [tf, setTf] = useState("1d");
   const [state, setState] = useState<any>(null);
+  const [books, setBooks] = useState<any[]>([]);
+  const [live, setLive] = useState<any>(null);
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const loadingRef = useRef(false);
+  const tfRef = useRef("1d");
 
   async function load() {
     if (loadingRef.current) return;
     loadingRef.current = true;
+    const cur = tfRef.current;
     try {
-      setState(await apiGet("/donchian/state"));
+      const [st, bk] = await Promise.all([apiGet(`/donchian/state?tf=${cur}`), apiGet("/donchian/books")]);
+      if (cur !== tfRef.current) return;
+      setState(st);
+      setBooks(bk?.books || []);
       setErr(null);
+      // Капитал и конверт читаются с биржи — только когда книга выше бумаги.
+      if (st?.live?.configured_mode && st.live.configured_mode !== "paper") {
+        setLive(await apiGet(`/donchian/live?tf=${cur}`));
+      } else {
+        setLive(null);
+      }
     } catch (e: any) {
       setErr(e?.message || String(e));
     } finally {
@@ -37,8 +60,12 @@ export default function DonchianPage() {
   }
 
   useEffect(() => {
+    tfRef.current = tf;
+    setState(null);
+    setLive(null);
+    loadingRef.current = false;
     load();
-  }, []);
+  }, [tf]);
   useVisiblePolling(load, 15000, { immediate: false });
 
   async function run(fn: () => Promise<any>) {
@@ -61,13 +88,21 @@ export default function DonchianPage() {
         ? "Включить новые входы? Движок будет открывать позиции по пробою 20-дневного канала на всех символах. Бумага."
         : "Выключить новые входы? Открытые позиции ведутся до стопа или выхода по каналу.";
       if (!window.confirm(msg)) return;
-      await apiPost("/donchian/auto", { enabled: next });
+      await apiPost(`/donchian/auto?tf=${tf}`, { enabled: next });
     });
 
-  const closePos = (sym: string) =>
+  const closePos = (sym: string, mode: string) =>
     run(async () => {
-      if (!window.confirm(`Закрыть позицию ${sym} по рынку (бумага)?`)) return;
-      await apiPost(`/donchian/positions/${encodeURIComponent(sym)}/close`);
+      const where = mode === "live" ? "РЕАЛЬНЫМ рыночным ордером на бирже" : `по рынку (${MODE[mode] || mode})`;
+      if (!window.confirm(`Закрыть позицию ${sym} книги ${TF_LABEL[tf] || tf} ${where}?`)) return;
+      await apiPost(`/donchian/positions/${encodeURIComponent(sym)}/close?tf=${tf}`);
+    });
+
+  const clearHalt = () =>
+    run(async () => {
+      const h = state?.live?.halt;
+      if (!window.confirm(`Снять остановку live книги ${TF_LABEL[tf] || tf}? Причина: ${h?.reason || "—"} — ${h?.detail || ""}`)) return;
+      await apiPost(`/donchian/live/clear-halt?tf=${tf}`);
     });
 
   const eq = state?.equity || {};
@@ -77,6 +112,8 @@ export default function DonchianPage() {
   const totals = state?.totals || {};
   const watch: Record<string, any> = state?.watch || {};
   const watchRows = Object.entries(watch).sort((a, b) => a[0].localeCompare(b[0]));
+  const lv = state?.live || {};
+  const bars = BAR_WORD[tf] || "баров";
 
   return (
     <AppShell>
@@ -86,9 +123,11 @@ export default function DonchianPage() {
             <TrendingUp /> Дончиан
           </h1>
           <p className="mt-1 max-w-3xl text-sm text-emerald-100/60">
-            Пробой {rule.entry_n ?? 20}-дневного канала — вход по открытию следующего дня, стоп {rule.stop_atr ?? 2} ATR, выход —
-            закрытие за {rule.exit_n ?? 10}-дневным каналом против позиции. Риск {rule.risk_pct ?? "—"}% на сделку, стороны:{" "}
-            {(rule.sides || []).map((s: string) => SIDE[s] || s).join(" и ") || "—"}. Своя бумажная книга, реальных ордеров нет.
+            {TF_LABEL[tf] || tf}: пробой канала {rule.entry_n ?? 20} {bars} — вход по открытию следующего бара, стоп {rule.stop_atr ?? 2} ATR,
+            выход — закрытие за каналом {rule.exit_n ?? 10} {bars} против позиции. Риск {rule.risk_pct ?? "—"}% на сделку, стороны:{" "}
+            {(rule.sides || []).map((s: string) => SIDE[s] || s).join(" и ") || "—"}
+            {state?.variant && state.variant !== "none" ? `, фильтр ${state.variant}` : ""}. Исполнение:{" "}
+            {MODE[lv.effective_mode] || lv.effective_mode || "бумага"}.
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -108,14 +147,38 @@ export default function DonchianPage() {
         </div>
       </header>
 
+      <nav className="flex flex-wrap gap-2">
+        {(books.length ? books : [{ tf: "1d" }]).map((b: any) => (
+          <button
+            key={b.tf}
+            onClick={() => setTf(b.tf)}
+            className={
+              "rounded-xl border px-3 py-2 text-sm font-semibold " +
+              (b.tf === tf ? "border-emerald-400 bg-emerald-900 text-emerald-100" : "border-emerald-900 bg-black/30 text-emerald-100/70 hover:bg-emerald-950")
+            }
+            title={b.validated_groups?.length ? `перевес подтверждён: ${b.validated_groups.join(", ")}` : "перевес не подтверждён — только бумага"}
+          >
+            {TF_LABEL[b.tf] || b.tf}
+            <span className="ml-2 text-xs font-normal text-emerald-100/50">
+              {b.active === false ? "выкл" : MODE[b.effective_mode] || "бумага"}
+              {b.validated_groups?.length ? " ✓" : ""}
+              {b.positions ? ` · ${b.positions} поз.` : ""}
+            </span>
+          </button>
+        ))}
+      </nav>
+
       {err && <div className="rounded-xl border border-red-900 bg-red-950/30 px-4 py-2 text-sm text-red-200">{err}</div>}
 
       <div className="rounded-2xl border border-amber-900/60 bg-amber-950/20 p-4 text-sm text-amber-100/90">
-        Проверено 07.12 на 6.5 годах (2020–2026, 15 монет): правило лучше случайного входа на +0.52R / +0.45R за сделку в обеих
-        половинах истории. При риске 2% в бэктесте около 90% в год, но просадка до −77% и до двух лет без нового максимума.
-        Прибыльна примерно треть сделок; весь итог дают редкие длинные тренды. Фильтры боковика (SMA200, ADX, объём) проверены и
-        отвергнуты: они отсекали лучшие сделки.
+        D1 проверен 07.12 на 6.5 годах (2020–2026, 15 исходных монет): правило лучше случайного входа на +0.52R / +0.45R за сделку в
+        обеих половинах истории. Бэктест портфеля: риск 1% — около 58% в год при просадке до −53%; 2% — около 90% при −77%.
+        Прибыльна примерно треть сделок; весь итог дают редкие длинные тренды. 20 дополнительных монет 09.12 проверку не прошли —
+        только бумага. Остальные таймфреймы — то же правило в своих барах: в деньги идут, только если пройдут ту же проверку
+        (/analytics/donchian-tf-test?tf=…).
       </div>
+
+      <LiveBlock lv={lv} live={live} busy={busy} onClearHalt={clearHalt} />
 
       <section className="grid grid-cols-2 gap-4 md:grid-cols-3 xl:grid-cols-6">
         <Card title="Новые входы" value={state?.auto ? "ВКЛ" : "ВЫКЛ"} tone={state?.auto ? "good" : "warn"} sub={state?.enabled === false ? "движок выключен в конфиге" : ""} />
@@ -145,6 +208,7 @@ export default function DonchianPage() {
               <thead className="text-left text-emerald-100/50">
                 <tr>
                   <th className="py-2 pr-3">Символ</th>
+                  <th className="pr-3">Режим</th>
                   <th className="pr-3">Сторона</th>
                   <th className="pr-3">Вход</th>
                   <th className="pr-3">Цена</th>
@@ -161,11 +225,20 @@ export default function DonchianPage() {
                 {positions.map((p) => (
                   <tr key={p.symbol} className="border-t border-emerald-950/60">
                     <td className="py-2 pr-3 font-semibold text-emerald-200">{p.symbol}</td>
+                    <td className={"pr-3 " + (p.mode === "live" ? "font-bold text-amber-300" : "text-emerald-100/60")}>
+                      {MODE[p.mode] || p.mode}
+                      {p.pending_exit ? <span className="ml-1 text-red-300" title={p.pending_exit.error}>выход повторяется</span> : null}
+                    </td>
                     <td className={"pr-3 " + (p.side === "long" ? "text-emerald-300" : "text-red-300")}>{SIDE[p.side] || p.side}</td>
                     <td className="pr-3">{fmtPx(p.entry)}</td>
                     <td className="pr-3">{fmtPx(p.mark)}</td>
                     <td className="pr-3">
                       {fmtPx(p.stop)} <span className="text-emerald-100/40">({fmt(p.stop_pct)}%)</span>
+                      {p.mode === "live" ? (
+                        <span className={"ml-1 text-xs " + (p.stop_on_exchange ? "text-emerald-300" : "text-red-300")}>
+                          {p.stop_on_exchange ? "на бирже" : "нет на бирже"}
+                        </span>
+                      ) : null}
                     </td>
                     <td className="pr-3">{fmtPx(p.channel_exit_level)}</td>
                     <td className="pr-3">{fmt(p.notional)}</td>
@@ -173,7 +246,7 @@ export default function DonchianPage() {
                     <td className={"pr-3 " + toneCls(p.r_open)}>{fmt(p.r_open)}</td>
                     <td className="pr-3 text-emerald-100/60">{fmtDate(p.opened_at)}</td>
                     <td>
-                      <button onClick={() => closePos(p.symbol)} disabled={busy} className="rounded-lg p-1 text-red-300 hover:bg-red-950/50 disabled:opacity-50" title="Закрыть вручную">
+                      <button onClick={() => closePos(p.symbol, p.mode)} disabled={busy} className="rounded-lg p-1 text-red-300 hover:bg-red-950/50 disabled:opacity-50" title="Закрыть вручную">
                         <X size={16} />
                       </button>
                     </td>
@@ -186,12 +259,12 @@ export default function DonchianPage() {
       </section>
 
       <section className="rounded-2xl border border-emerald-900 bg-black/30 p-5">
-        <h2 className="mb-1 text-sm font-semibold uppercase tracking-wide text-emerald-100/50">Уровни на следующий день</h2>
+        <h2 className="mb-1 text-sm font-semibold uppercase tracking-wide text-emerald-100/50">Уровни на следующий бар</h2>
         <p className="mb-3 text-xs text-emerald-100/40">
-          Закрытие дня выше «пробоя вверх» — лонг, ниже «пробоя вниз» — шорт. Каналы пересчитываются после закрытия каждого дня.
+          Закрытие бара выше «пробоя вверх» — лонг, ниже «пробоя вниз» — шорт. Каналы пересчитываются после закрытия каждого бара.
         </p>
         {watchRows.length === 0 ? (
-          <div className="text-sm text-emerald-100/50">Уровни появятся после первого закрытого дня.</div>
+          <div className="text-sm text-emerald-100/50">Уровни появятся после первого закрытого бара.</div>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-sm">
@@ -204,7 +277,7 @@ export default function DonchianPage() {
                   <th className="pr-3">Пробой вниз</th>
                   <th className="pr-3">До пробоя</th>
                   <th className="pr-3">ATR</th>
-                  <th className="pr-3">Сигнал дня</th>
+                  <th className="pr-3">Сигнал бара</th>
                 </tr>
               </thead>
               <tbody>
@@ -238,12 +311,14 @@ export default function DonchianPage() {
               <thead className="text-left text-emerald-100/50">
                 <tr>
                   <th className="py-2 pr-3">Символ</th>
+                  <th className="pr-3">Режим</th>
                   <th className="pr-3">Сторона</th>
                   <th className="pr-3">Вход</th>
                   <th className="pr-3">Выход</th>
                   <th className="pr-3">Причина</th>
                   <th className="pr-3">Итог</th>
                   <th className="pr-3">R</th>
+                  <th className="pr-3" title="Live: R бумажного двойника — те же сигналы по ценам решения и модели издержек">R бумаги</th>
                   <th className="pr-3">Открыта</th>
                   <th className="pr-3">Закрыта</th>
                 </tr>
@@ -252,12 +327,14 @@ export default function DonchianPage() {
                 {history.map((h, i) => (
                   <tr key={`${h.symbol}-${h.closed_at}-${i}`} className="border-t border-emerald-950/60">
                     <td className="py-2 pr-3 font-semibold text-emerald-200">{h.symbol}</td>
+                    <td className={"pr-3 " + (h.mode === "live" ? "font-bold text-amber-300" : "text-emerald-100/60")}>{MODE[h.mode || "paper"] || h.mode}</td>
                     <td className={"pr-3 " + (h.side === "long" ? "text-emerald-300" : "text-red-300")}>{SIDE[h.side] || h.side}</td>
                     <td className="pr-3">{fmtPx(h.entry)}</td>
                     <td className="pr-3">{fmtPx(h.exit)}</td>
                     <td className="pr-3 text-emerald-100/70">{REASON[h.reason] || h.reason}</td>
                     <td className={"pr-3 " + toneCls(h.pnl_usdt)}>{fmt(h.pnl_usdt)}</td>
                     <td className={"pr-3 " + toneCls(h.r)}>{fmt(h.r)}</td>
+                    <td className={"pr-3 " + toneCls(h.r_model)}>{h.mode === "live" ? fmt(h.r_model) : "—"}</td>
                     <td className="pr-3 text-emerald-100/60">{fmtDate(h.opened_at)}</td>
                     <td className="pr-3 text-emerald-100/60">{fmtDate(h.closed_at)}</td>
                   </tr>
@@ -268,6 +345,74 @@ export default function DonchianPage() {
         )}
       </section>
     </AppShell>
+  );
+}
+
+// (#donchian-live-2026-12-10) Правило перехода в live и состояние live-счёта.
+function LiveBlock({ lv, live, busy, onClearHalt }: { lv: any; live: any; busy: boolean; onClearHalt: () => void }) {
+  if (!lv || !lv.configured_mode) return null;
+  const ev = lv.dry_run_evidence || {};
+  const blockers: string[] = lv.go_live_blockers || [];
+  const led = (lv.ledgers || {}).live || {};
+  const cap = live?.capital || null;
+  const modeCls = lv.effective_mode === "live" ? "text-amber-300" : lv.effective_mode === "dry_run" ? "text-sky-300" : "text-emerald-200";
+  return (
+    <section className="rounded-2xl border border-amber-900/60 bg-black/30 p-5">
+      <h2 className="mb-3 text-sm font-semibold uppercase tracking-wide text-emerald-100/50">Live — правило перехода</h2>
+      <div className="grid grid-cols-2 gap-4 md:grid-cols-4">
+        <div>
+          <div className="text-xs text-emerald-100/50">Режим (задан → действует)</div>
+          <div className={`text-lg font-bold ${modeCls}`}>
+            {MODE[lv.configured_mode] || lv.configured_mode} → {MODE[lv.effective_mode] || lv.effective_mode}
+          </div>
+        </div>
+        <div>
+          <div className="text-xs text-emerald-100/50">Перевес подтверждён</div>
+          <div className="text-lg font-bold text-emerald-200">{(lv.validated_groups || []).join(", ") || "нет"}</div>
+        </div>
+        <div>
+          <div className="text-xs text-emerald-100/50">Чистые входы dry run</div>
+          <div className={"text-lg font-bold " + (ev.ok ? "text-emerald-300" : "text-yellow-300")}>
+            {ev.clean ?? 0} / {ev.need ?? "—"}
+          </div>
+          {ev.last?.would_reject ? <div className="text-xs text-red-300">последний: {ev.last.would_reject}</div> : null}
+        </div>
+        <div>
+          <div className="text-xs text-emerald-100/50">Счёт live</div>
+          <div className={"text-lg font-bold " + toneCls(led.realized)}>{fmt(led.realized)} USDT</div>
+          <div className="text-xs text-emerald-100/50">
+            сделок {led.closed ?? 0} · просадка {fmt(lv.drawdown_pct)}% · разрыв к бумаге {fmt(lv.execution_gap?.mean_r, 3)}R
+          </div>
+        </div>
+      </div>
+      {cap ? (
+        <div className="mt-3 text-xs text-emerald-100/60">
+          Капитал робота на бирже {fmt(cap.robot_capital)} USDT (свободно {fmt(cap.free_usdt)}, маржа Дончиана {fmt(cap.donchian_margin)}) ·
+          конверт {fmt(cap.envelope_pct, 0)}% = {fmt(cap.envelope_usdt)} USDT · на книгу {fmt(cap.book_capital)} USDT
+          {cap.source === "exchange_unavailable" ? " · баланс биржи не прочитан" : ""}
+        </div>
+      ) : null}
+      {lv.halt ? (
+        <div className="mt-3 flex flex-wrap items-center gap-3 rounded-xl border border-red-900 bg-red-950/30 px-4 py-2 text-sm text-red-200">
+          <span>
+            Остановлено: {lv.halt.reason} — {lv.halt.detail} ({fmtDate(lv.halt.at)}). Новые входы идут в dry run, открытые позиции
+            ведутся до выхода.
+          </span>
+          <button onClick={onClearHalt} disabled={busy} className="rounded-lg bg-red-500 px-3 py-1 font-bold text-slate-950 hover:bg-red-400 disabled:opacity-50">
+            Снять остановку
+          </button>
+        </div>
+      ) : null}
+      {blockers.length ? (
+        <ul className="mt-3 list-disc space-y-1 pl-5 text-sm text-yellow-200/90">
+          {blockers.map((b) => (
+            <li key={b}>{b}</li>
+          ))}
+        </ul>
+      ) : lv.effective_mode === "live" ? (
+        <div className="mt-3 text-sm text-amber-300">Все условия выполнены — новые входы по проверенным ячейкам идут реальными ордерами.</div>
+      ) : null}
+    </section>
   );
 }
 

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+from datetime import datetime, timezone
 from typing import Any
 
 from sqlalchemy.orm import Session
@@ -42,8 +43,15 @@ class ValidationGateService:
         min_closed: int | None = None,
         failed_setup_max_pct: float | None = None,
         positive_then_negative_max_pct: float | None = None,
+        cohort_start: str | None = None,
     ):
-        self.min_closed = int(min_closed or getattr(settings, "VALIDATION_MIN_CLOSED_SIGNALS", 200))
+        self.min_closed = int(min_closed or getattr(settings, "VALIDATION_MIN_CLOSED_SIGNALS", 300))
+        # (#paradigm-2026-12-10) Когорта: в окно идут только сделки, созданные
+        # с этой даты (UTC). Решение владельца 10.12: каскад — песочница, и
+        # право на live он заслуживает новой когортой после смены логики, а не
+        # историей, которую она уже не описывает. Пусто — без отсечки.
+        self.cohort_start = self._parse_cohort(
+            cohort_start if cohort_start is not None else getattr(settings, "VALIDATION_COHORT_START", ""))
         self.failed_setup_max_pct = float(
             failed_setup_max_pct if failed_setup_max_pct is not None else getattr(settings, "VALIDATION_FAILED_SETUP_MAX_PCT", 35.0)
         )
@@ -57,11 +65,24 @@ class ValidationGateService:
     # один источник правды для validation-gates, /analytics/summary и отчётов.
     _phantom_adjustment = staticmethod(phantom_adjustment)
 
+    @staticmethod
+    def _parse_cohort(value) -> datetime | None:
+        text = str(value or "").strip()
+        if not text:
+            return None
+        try:
+            parsed = datetime.fromisoformat(text)
+        except ValueError:
+            return None
+        return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+
     def evaluate(self, db: Session, limit: int | None = None) -> dict[str, Any]:
         sample_limit = max(int(limit or self.min_closed), self.min_closed)
+        query = db.query(Signal).filter(Signal.status == "closed")
+        if self.cohort_start is not None:
+            query = query.filter(Signal.created_at >= self.cohort_start)
         signals = (
-            db.query(Signal)
-            .filter(Signal.status == "closed")
+            query
             .order_by(Signal.id.desc())
             .limit(sample_limit)
             .all()
@@ -117,7 +138,9 @@ class ValidationGateService:
         if not gates["failed_setup_below_threshold"]:
             blockers.append("validation failed_setup_exit share is above threshold")
         if not gates["min_closed_outcomes"]:
-            blockers.append(f"validation requires at least {self.min_closed} closed paper/live_shadow outcomes")
+            cohort = (f" created since {self.cohort_start.date().isoformat()} (new cohort)"
+                      if self.cohort_start is not None else "")
+            blockers.append(f"validation requires at least {self.min_closed} closed paper/live_shadow outcomes{cohort}")
 
         return {
             "ready": not blockers,
@@ -125,6 +148,7 @@ class ValidationGateService:
             "sample_limit": sample_limit,
             "closed_count": closed_count,
             "min_closed": self.min_closed,
+            "cohort_start": self.cohort_start.isoformat() if self.cohort_start is not None else None,
             "net_pnl_usdt": net_pnl,
             "net_pnl_honest_usdt": net_pnl_honest,
             "phantom_fill_count": phantom_count,
