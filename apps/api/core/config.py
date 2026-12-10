@@ -521,8 +521,9 @@ class Settings(BaseSettings):
     TARGET_GEOMETRY_GATE_MODE: str = "enforce"
     TARGET_GEOMETRY_GATE_ENGINES: str = "trend,crt"
     TARGET_GEOMETRY_MIN_R: float = 1.0
-    # (#stop-floor-final-2026-12-10) пол LEVELS_MIN_STOP_PCT на финальный стоп тренда —
-    # после сдвига входа к VWAP/стене и после cap. off | shadow | enforce
+    # (#stop-floor-final-2026-12-10) пол планировщика тренда (TZ_STOP_MIN_DIST_PCT,
+    # запасной LEVELS_MIN_STOP_PCT) на финальный стоп — после сдвига входа к
+    # VWAP/стене и после cap. off | shadow | enforce
     TARGET_GEOMETRY_STOP_FLOOR_MODE: str = "shadow"
     # (#stop-cap-2026-12-05) Стоп тренда не шире TP1/MIN_R вместо отказа.
     # off до проверки на ходе цены: /analytics/stop-width-market.
@@ -676,6 +677,11 @@ class Settings(BaseSettings):
     ENTRY_ZONE_ADVERSE_CVD_RATIO: float = 0.25
     ENTRY_ZONE_CVD_MIN_TRADES: int = 20             # ниже — CVD это шум, не сигнал
     # Потолок переноса. Дальше — сетап отменяется: цена дойдёт туда уже другой.
+    # (#entry-zone-ceiling-2026-12-10) 0.60 -> 0.20: перенос входа вычитается из
+    # дистанции стопа один-в-один. ADA #1532: перенос 0.4414% свёл стоп с 0.599% до
+    # 0.157% при полу TZ_STOP_MIN_DIST_PCT=0.40. Потолок пол не гарантирует (стоп
+    # 0.40-0.60% после переноса 0.20 уйдёт ниже него): пол на финальном стопе —
+    # TARGET_GEOMETRY_STOP_FLOOR_MODE.
     ENTRY_ZONE_MAX_DRIFT_PCT: float = 0.20 # 0.60-->0.20 
     # Срок годности перенесённого входа. Лимит по книге минутной давности не
     # опирается ни на что: стенка, ради которой делался перенос, могла уйти.

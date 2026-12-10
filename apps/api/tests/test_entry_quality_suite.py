@@ -24,6 +24,17 @@ def _rsi_base(monkeypatch):
     monkeypatch.setattr(settings, "RSI_LATE_ENTRY_RISK_MULTIPLIER", 0.55)
 
 
+# (#entry-zone-ceiling-pinned-2026-12-10) Сценарии зоны входа ниже сдвигают вход на
+# ~0.58% (спред x1.009). 10.12 владелец сузил потолок переноса 0.60 -> 0.20 (перенос
+# вычитается из дистанции стопа один-в-один: ADA #1532, 0.599% -> 0.157%), и эти
+# сценарии стали отказами: один тест упал, а тест «лимитный вход протухает» молча
+# проверял reject. Механику переноса проверяем при потолке выше сценария; сам
+# потолок — в test_support_too_far_cancels_the_setup (прибит внутри) и в конфиге.
+@pytest.fixture(autouse=True)
+def _zone_ceiling(monkeypatch):
+    monkeypatch.setattr(settings, "ENTRY_ZONE_MAX_DRIFT_PCT", 1.0)
+
+
 # ── RSI: три зоны вместо двух ────────────────────────────────────────────────
 
 def test_weak_trend_keeps_the_old_hard_threshold():

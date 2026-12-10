@@ -164,15 +164,35 @@ def snap_stop(*, side: str, entry: float, stop: float, round_fn,
     return nearest
 
 
+def _stop_floor_pct() -> tuple[float, str]:
+    """Пол финального стопа и имя настройки, из которой он взят.
+
+    Это пол, который держит сам планировщик тренда: стоп по KAMA не ближе
+    TZ_STOP_MIN_DIST_PCT от цены (market_intelligence._tz_stop, зажим по полу).
+    Запасной LEVELS_MIN_STOP_PCT — только если пол планировщика не задан.
+    """
+    for name in ("TZ_STOP_MIN_DIST_PCT", "LEVELS_MIN_STOP_PCT"):
+        try:
+            value = float(getattr(settings, name, 0.0) or 0.0)
+        except (TypeError, ValueError):
+            continue
+        if value > 0:
+            return value, name
+    return 0.0, ""
+
+
 def stop_floor(*, side: str, entry: float, stop: float, regime: str | None,
                round_fn=None) -> dict:
     """Пол на ФИНАЛЬНЫЙ стоп (#stop-floor-final-2026-12-10).
 
-    Пол ``LEVELS_MIN_STOP_PCT`` применяется при построении уровней, а после
-    этого стоп меняют: вход сдвигается к VWAP/стене (entry_zone), cap подтягивает
-    стоп к TP1. Итоговое расстояние может оказаться уже пола (ADA #1532, SOL
-    #1507), а размер позиции считается от него — узкий стоп раздувает qty.
-    Тот же пол, что уже есть в конфиге, но на выходе, а не на входе цепочки.
+    Планировщик тренда ставит стоп не ближе TZ_STOP_MIN_DIST_PCT от цены, а
+    после этого стоп меняют: вход сдвигается к VWAP/стене (entry_zone) и
+    вычитается из дистанции стопа один-в-один, cap подтягивает стоп к TP1.
+    ADA #1532: перенос на 0.4414% свёл стоп с 0.599% до 0.157% при полу 0.40;
+    размер позиции считается от итогового расстояния, узкий стоп раздувает qty.
+    Потолок ENTRY_ZONE_MAX_DRIFT_PCT ограничивает перенос, но пол не
+    гарантирует: стоп 0.40-0.60% после допустимого переноса окажется ниже пола.
+    Его держит эта функция, уже на выходе цепочки.
     Только тренд (как и cap); скальп/range не трогаем.
     """
     mode = str(getattr(settings, "TARGET_GEOMETRY_STOP_FLOOR_MODE", "shadow") or "shadow").lower()
@@ -181,9 +201,9 @@ def stop_floor(*, side: str, entry: float, stop: float, regime: str | None,
         return out
     try:
         entry, stop = float(entry), float(stop)
-        floor_pct = float(getattr(settings, "LEVELS_MIN_STOP_PCT", 0.0))
     except (TypeError, ValueError):
         return out
+    floor_pct, floor_source = _stop_floor_pct()
     if entry <= 0 or floor_pct <= 0:
         return out
     is_long = str(side).lower() in ("long", "buy")
@@ -192,7 +212,9 @@ def stop_floor(*, side: str, entry: float, stop: float, regime: str | None,
     if risk <= 0 or (is_long and stop >= entry) or (not is_long and stop <= entry):
         return out
     pct = risk / entry * 100.0
-    if pct >= floor_pct:
+    # стоп, зажатый планировщиком ровно на пол, не «ниже пола»: равенство с
+    # точностью до плавающей запятой нарушением не считается
+    if pct >= floor_pct * (1.0 - 1e-9):
         return out
     new_risk = entry * floor_pct / 100.0
     new_stop = entry - new_risk if is_long else entry + new_risk
@@ -201,7 +223,8 @@ def stop_floor(*, side: str, entry: float, stop: float, regime: str | None,
                              toward_entry=False)
     out.update({"would_apply": True, "stop_pct_before": round(pct, 4),
                 "stop_pct_after": round(abs(entry - new_stop) / entry * 100.0, 4),
-                "floor_pct": floor_pct, "stop_floored": new_stop})
+                "floor_pct": floor_pct, "floor_source": floor_source,
+                "stop_floored": new_stop})
     if mode == "enforce":
         out.update({"applied": True, "stop": new_stop})
     return out

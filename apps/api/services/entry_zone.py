@@ -145,6 +145,13 @@ def _maker_only(regime: str | None) -> bool:
 
     Действует лишь при ENTRY_ORDER_TYPE=limit: иначе цель лимита исполнитель
     всё равно проигнорирует, и вето оставило бы режим совсем без сделок.
+
+    (#maker-only-engine-match-2026-12-10) В списке годится и режим целиком
+    ("trend_up_candidate"), и имя движка ("trend"): движок определяет тот же
+    ExposureGuard.engine_of_regime, что и во всех остальных списках движков.
+    Раньше режим сравнивался со списком только целиком, поэтому "trend" не
+    совпадал с trend_up_candidate / trend_down_candidate никогда, и запись
+    "scalp,trend" на trend не действовала.
     """
     if str(getattr(settings, "ENTRY_ORDER_TYPE", "market")).lower() != "limit":
         return False
@@ -153,7 +160,14 @@ def _maker_only(regime: str | None) -> bool:
         for r in str(getattr(settings, "MAKER_ONLY_ENTRY_REGIMES", "") or "").split(",")
         if r.strip()
     }
-    return str(regime or "").strip().lower() in regimes
+    value = str(regime or "").strip().lower()
+    if not value:
+        return False
+    if value in regimes:
+        return True
+    from services.exposure_guard import ExposureGuard
+
+    return ExposureGuard.engine_of_regime(value) in regimes
 
 
 def evaluate(

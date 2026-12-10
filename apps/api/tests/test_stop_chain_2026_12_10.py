@@ -82,7 +82,7 @@ def test_snap_falls_back_when_tick_swallows_risk():
 
 
 def test_floor_widens_only_narrow_trend_stops_and_only_trend(monkeypatch):
-    floor = float(settings.LEVELS_MIN_STOP_PCT)
+    floor = float(settings.TZ_STOP_MIN_DIST_PCT)
     entry = 100.0
     narrow = entry * (1 - floor / 200.0)  # вдвое уже пола
     r = tg.stop_floor(side="long", entry=entry, stop=narrow, regime=TREND, round_fn=_nearest(0.01))
@@ -100,7 +100,7 @@ def test_floor_widens_only_narrow_trend_stops_and_only_trend(monkeypatch):
 def test_floor_shadow_does_not_move_stop(monkeypatch):
     monkeypatch.setattr(settings, "TARGET_GEOMETRY_STOP_FLOOR_MODE", "shadow", raising=False)
     entry = 100.0
-    narrow = entry * (1 - float(settings.LEVELS_MIN_STOP_PCT) / 200.0)
+    narrow = entry * (1 - float(settings.TZ_STOP_MIN_DIST_PCT) / 200.0)
     r = tg.stop_floor(side="long", entry=entry, stop=narrow, regime=TREND)
     assert r["would_apply"] and not r["applied"] and r["stop"] == narrow
 
@@ -108,6 +108,44 @@ def test_floor_shadow_does_not_move_stop(monkeypatch):
 def test_floor_off_and_garbage_modes(monkeypatch):
     monkeypatch.setattr(settings, "TARGET_GEOMETRY_STOP_FLOOR_MODE", "off", raising=False)
     assert not tg.stop_floor(side="long", entry=100.0, stop=99.99, regime=TREND).get("would_apply")
+
+
+def test_floor_is_the_planner_floor_not_the_levels_floor(monkeypatch):
+    # (#stop-floor-source-2026-12-10) Планировщик тренда держит TZ_STOP_MIN_DIST_PCT;
+    # LEVELS_MIN_STOP_PCT ниже и пропускал окно между ними.
+    monkeypatch.setattr(settings, "TZ_STOP_MIN_DIST_PCT", 0.40, raising=False)
+    monkeypatch.setattr(settings, "LEVELS_MIN_STOP_PCT", 0.30, raising=False)
+    entry = 100.0
+    between = entry * (1 + 0.35 / 100.0)  # выше LEVELS-пола, ниже пола планировщика
+    r = tg.stop_floor(side="short", entry=entry, stop=between, regime=TREND, round_fn=_nearest(0.01))
+    assert r["applied"] and r["floor_source"] == "TZ_STOP_MIN_DIST_PCT"
+    assert (r["stop"] - entry) / entry * 100.0 >= 0.40 - 1e-9
+
+
+def test_floor_falls_back_to_levels_floor_when_planner_floor_is_unset(monkeypatch):
+    monkeypatch.setattr(settings, "TZ_STOP_MIN_DIST_PCT", 0.0, raising=False)
+    monkeypatch.setattr(settings, "LEVELS_MIN_STOP_PCT", 0.30, raising=False)
+    r = tg.stop_floor(side="long", entry=100.0, stop=100.0 * (1 - 0.20 / 100.0), regime=TREND)
+    assert r["applied"] and r["floor_source"] == "LEVELS_MIN_STOP_PCT"
+
+
+def test_stop_clamped_exactly_at_the_floor_is_not_below_it(monkeypatch):
+    # Планировщик зажимает стоп ровно на пол (ZEC #1528: 756.29 -> 759.31516 = 0.400%);
+    # погрешность плавающей запятой не должна делать такой стоп «узким».
+    monkeypatch.setattr(settings, "TZ_STOP_MIN_DIST_PCT", 0.40, raising=False)
+    entry = 756.29
+    for stop in (entry + 3.02516, entry * (1 + 0.4 / 100.0), entry * (1 + 0.4 / 100.0) - 1e-12):
+        assert not tg.stop_floor(side="short", entry=entry, stop=stop, regime=TREND).get("would_apply")
+
+
+def test_ada_1532_shape_is_widened_to_the_floor(monkeypatch):
+    # ADA #1532: перенос входа на 0.4414% свёл стоп 0.599% -> 0.157% при полу 0.40.
+    monkeypatch.setattr(settings, "TZ_STOP_MIN_DIST_PCT", 0.40, raising=False)
+    entry, stop = 0.128565, 0.12876738
+    r = tg.stop_floor(side="short", entry=entry, stop=stop, regime="trend_down_candidate",
+                      round_fn=_nearest(0.00001))
+    assert r["applied"] and r["stop_pct_before"] < 0.20
+    assert (r["stop"] - entry) / entry * 100.0 >= 0.40 - 1e-9
 
 
 def test_raw_target_r_is_unrounded():
