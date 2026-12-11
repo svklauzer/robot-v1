@@ -918,7 +918,7 @@ class Settings(BaseSettings):
 
     # ── Плечо ПО ДВИЖКУ (разный риск-профиль → разное плечо) ──────────────────
     # Жёсткий потолок: ни один движок не выставит плечо выше (предохранитель).
-    LIVE_MAX_LEVERAGE: float = 10.0
+    LIVE_MAX_LEVERAGE: float = 100.0
     # (#paper-vs-live-risk-2026-12-04) Потолки риска первого выхода в live.
     # Бумага исследует с риском 1% и дневным лимитом 40%: так она не встаёт и
     # копит данные. Те же числа на реальных деньгах — это 40% депозита за день.
@@ -1922,8 +1922,8 @@ class Settings(BaseSettings):
     # Пока Дончиан не в live и не держит live-позиций, его доля отдаётся
     # направленным (как доли выключенных арбитража и сетки) — сегодня у них по-
     # прежнему 95%, внутридневная бумага не меняется.
-    CAPITAL_ENVELOPE_DIRECTIONAL_PCT: float = 45.0
-    CAPITAL_ENVELOPE_ARB_PCT: float = 20.0
+    CAPITAL_ENVELOPE_DIRECTIONAL_PCT: float = 5.0
+    CAPITAL_ENVELOPE_ARB_PCT: float = 0.0
     CAPITAL_ENVELOPE_GRID_PCT: float = 5.0
 
     # Сводится ли ФАКТИЧЕСКАЯ занятость маржи по всем контурам в одном месте.
@@ -2132,7 +2132,7 @@ class Settings(BaseSettings):
     # = 1%; бумага — тем же числом (бумага = live). Бэктест портфеля 07.12: 2% —
     # ~90%/год при просадке −77%, 1% — ~58% при −53%, 0.5% — ~32% при −34%.
     DONCHIAN_RISK_PCT: float = 1.0             # риск на сделку, % капитала книги
-    DONCHIAN_MAX_LEVERAGE: float = 10.0        # номинал всех позиций / капитал
+    DONCHIAN_MAX_LEVERAGE: float = 100.0        # номинал всех позиций / капитал
     DONCHIAN_START_EQUITY_USDT: float = 0.0    # 0 — RISK_EQUITY_USDT
     DONCHIAN_FUNDING_PER_DAY_PCT: float = 0.03 # лонгу, как в бэктесте
     DONCHIAN_STOP_CHECK_SEC: float = 300.0
@@ -2161,9 +2161,9 @@ class Settings(BaseSettings):
     # Отдельное правило перехода — services/donchian_live.py. Внутридневной
     # каскад при этом остаётся на бумаге (LIVE_EXECUTION_MODE / ENABLE_LIVE_ORDERS
     # к Дончиану не относятся).
-    DONCHIAN_ENVELOPE_PCT: float = 25.0        # доля капитала робота на бирже
-    DONCHIAN_EXECUTION_MODE: str = "paper"     # paper | dry_run | live
-    DONCHIAN_LIVE_ENABLED: bool = False        # второй ключ: без него live → dry_run
+    DONCHIAN_ENVELOPE_PCT: float = 90.0        # доля капитала робота на бирже
+    DONCHIAN_EXECUTION_MODE: str = "live"     # paper | dry_run | live
+    DONCHIAN_LIVE_ENABLED: bool = True        # второй ключ: без него live → dry_run
     DONCHIAN_LIVE_TIMEFRAMES: str = "1d"       # книги, которым разрешено выше бумаги
     DONCHIAN_LIVE_MAX_RISK_PCT: float = 1.0    # риск выше — блокер live
     # Изолированная маржа: убыток позиции ограничен её маржой. Плечо позиции —

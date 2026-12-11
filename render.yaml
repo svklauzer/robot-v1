@@ -562,14 +562,14 @@ services:
       # DONCHIAN_LIVE_ENABLED "true" — решение владельца после ≥3 чистых входов
       # dry_run (GET /donchian/live?tf=1d → go_live_blockers пуст, кроме этих).
       - key: DONCHIAN_EXECUTION_MODE
-        value: "dry_run"
+        value: "live"
       - key: DONCHIAN_LIVE_ENABLED
-        value: "false"
+        value: "true"
       - key: DONCHIAN_LIVE_TIMEFRAMES
         value: "1d"
       # доля капитала робота на бирже; конверт направленных 70 → 45 (сумма 95)
       - key: DONCHIAN_ENVELOPE_PCT
-        value: "25"
+        value: "90"
       - key: DONCHIAN_MARGIN_MODE
         value: "isolated"
       - key: DONCHIAN_SIDES
@@ -731,7 +731,7 @@ services:
       - key: MAX_LEVERAGE
         value: "10"
       - key: LIVE_MAX_LEVERAGE
-        value: "10"
+        value: "100"
       # Максимум 10% эквити маржи на одну позицию в limited-live.
       - key: MAX_POSITION_MARGIN_PCT
         value: "0.30"
