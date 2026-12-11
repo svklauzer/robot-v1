@@ -7,6 +7,9 @@
 // переключатель сверху; одно правило в барах своего таймфрейма.
 // (#donchian-live-2026-12-10) Исполнение — свойство позиции: бумага, dry_run
 // (путь реального ордера без отправки), live. Правило перехода — блок «Live».
+// (#donchian-exits-2026-12-11) Выход книги — фиксация прибыли (цель +2R,
+// половина на +1R и безубыток, трейлинг 3 ATR) или канал; задаётся
+// DONCHIAN_EXITS, позиция живёт с тем выходом, с каким открыта.
 
 import { useEffect, useRef, useState } from "react";
 import AppShell from "../../components/AppShell";
@@ -20,6 +23,21 @@ const REASON: Record<string, string> = {
   manual: "вручную",
   stop_order_failed: "стоп на бирже не встал",
   exit_retry: "повтор выхода",
+  take_profit: "цель +2R",
+  stop_be: "безубыток",
+  trail_stop: "трейлинг-стоп",
+  reverse: "разворот",
+};
+const VARIANT_LABEL: Record<string, string> = {
+  ema200: "EMA200",
+  adx20: "ADX ≥ 20",
+  liquid_hours: "часы ликвидности",
+  costcap: "издержки ≤ 0.2R",
+};
+const EXIT_RULE: Record<string, string> = {
+  tp2r: "цель +2R целиком, иначе канал",
+  half1r_be: "половина на +1R, остаток — безубыток и канал",
+  chandelier3: "трейлинг 3 ATR от экстремума, обратный пробой — разворот",
 };
 const SIDE: Record<string, string> = { long: "Лонг", short: "Шорт" };
 const MODE: Record<string, string> = { paper: "бумага", dry_run: "dry run", live: "LIVE" };
@@ -124,9 +142,11 @@ export default function DonchianPage() {
           </h1>
           <p className="mt-1 max-w-3xl text-sm text-emerald-100/60">
             {TF_LABEL[tf] || tf}: пробой канала {rule.entry_n ?? 20} {bars} — вход по открытию следующего бара, стоп {rule.stop_atr ?? 2} ATR,
-            выход — закрытие за каналом {rule.exit_n ?? 10} {bars} против позиции. Риск {rule.risk_pct ?? "—"}% на сделку, стороны:{" "}
+            выход — закрытие за каналом {rule.exit_n ?? 10} {bars} против позиции
+            {state?.exit_kind && state.exit_kind !== "channel" ? ` (новые позиции: ${EXIT_RULE[state.exit_kind] || state.exit_kind})` : ""}. Риск{" "}
+            {rule.risk_pct ?? "—"}% на сделку, стороны:{" "}
             {(rule.sides || []).map((s: string) => SIDE[s] || s).join(" и ") || "—"}
-            {state?.variant && state.variant !== "none" ? `, фильтр ${state.variant}` : ""}. Исполнение:{" "}
+            {state?.variant && state.variant !== "none" ? `, фильтр ${VARIANT_LABEL[state.variant] || state.variant}` : ""}. Исполнение:{" "}
             {MODE[lv.effective_mode] || lv.effective_mode || "бумага"}.
           </p>
         </div>
@@ -187,6 +207,20 @@ export default function DonchianPage() {
         <Card title="Нереализовано" value={`${fmt(eq.unrealized)} USDT`} tone={tone(eq.unrealized)} />
         <Card title="Открыто позиций" value={positions.length} sub={`номинал/капитал ${fmt(eq.notional_to_equity)}×`} />
         <Card title="Закрыто сделок" value={totals.closed ?? 0} sub={`в плюсе ${totals.wins ?? 0} · ср. ${fmt(totals.avg_r)}R · Σ ${fmt(totals.sum_r)}R`} tone={tone(totals.sum_r)} />
+        {/* (#donchian-exits-2026-12-11) Сколько R съедают издержки: плюс до издержек и минус после — дело не в направлении */}
+        {state?.costs ? (
+          <Card
+            title="Издержки в R"
+            value={state.costs.closed ? `${fmt(state.costs.avg_cost_r)}R на сделку` : `${fmt(state.costs.open_median_cost_r)}R`}
+            sub={
+              state.costs.closed
+                ? `до издержек ср. ${fmt(state.costs.avg_gross_r)}R · после ${fmt(state.costs.avg_r)}R` +
+                  (state.costs.open_median_cost_r != null ? ` · у открытых ≈${fmt(state.costs.open_median_cost_r)}R` : "")
+                : "медиана у открытых позиций"
+            }
+            tone={tone(state.costs.avg_gross_r)}
+          />
+        ) : null}
         {/* (#donchian-universe-2026-12-08) Исходные 15 и расширение считаются отдельно */}
         {state?.by_group ? (
           <Card
@@ -213,7 +247,7 @@ export default function DonchianPage() {
                   <th className="pr-3">Вход</th>
                   <th className="pr-3">Цена</th>
                   <th className="pr-3">Стоп</th>
-                  <th className="pr-3">Выход по каналу</th>
+                  <th className="pr-3">Выход</th>
                   <th className="pr-3">Номинал</th>
                   <th className="pr-3">Итог</th>
                   <th className="pr-3">R</th>
@@ -240,7 +274,19 @@ export default function DonchianPage() {
                         </span>
                       ) : null}
                     </td>
-                    <td className="pr-3">{fmtPx(p.channel_exit_level)}</td>
+                    <td className="pr-3">
+                      {p.exit_kind === "chandelier3" ? (
+                        "трейлинг (стоп)"
+                      ) : (
+                        <>
+                          {p.exit_kind === "tp2r" ? <span className="mr-1">цель {fmtPx(p.tp)} ·</span> : null}
+                          {p.exit_kind === "half1r_be" ? (
+                            <span className="mr-1">{p.partial ? `½ взята ${fmtPx(p.partial.px)} ·` : `½ на ${fmtPx(p.p1)} ·`}</span>
+                          ) : null}
+                          канал {fmtPx(p.channel_exit_level)}
+                        </>
+                      )}
+                    </td>
                     <td className="pr-3">{fmt(p.notional)}</td>
                     <td className={"pr-3 " + toneCls(p.unrealized_usdt)}>{fmt(p.unrealized_usdt)}</td>
                     <td className={"pr-3 " + toneCls(p.r_open)}>{fmt(p.r_open)}</td>
@@ -331,7 +377,10 @@ export default function DonchianPage() {
                     <td className={"pr-3 " + (h.side === "long" ? "text-emerald-300" : "text-red-300")}>{SIDE[h.side] || h.side}</td>
                     <td className="pr-3">{fmtPx(h.entry)}</td>
                     <td className="pr-3">{fmtPx(h.exit)}</td>
-                    <td className="pr-3 text-emerald-100/70">{REASON[h.reason] || h.reason}</td>
+                    <td className="pr-3 text-emerald-100/70">
+                      {REASON[h.reason] || h.reason}
+                      {h.partial ? <span className="ml-1 text-emerald-100/40">(½ на {fmtPx(h.partial.px)})</span> : null}
+                    </td>
                     <td className={"pr-3 " + toneCls(h.pnl_usdt)}>{fmt(h.pnl_usdt)}</td>
                     <td className={"pr-3 " + toneCls(h.r)}>{fmt(h.r)}</td>
                     <td className={"pr-3 " + toneCls(h.r_model)}>{h.mode === "live" ? fmt(h.r_model) : "—"}</td>

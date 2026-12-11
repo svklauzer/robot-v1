@@ -189,7 +189,10 @@ def test_test_run_writes_verdicts_per_group_and_variant_into_the_book(cfg, monke
     tt._worker("4h")
     res = tt._RESULTS["4h"]
     assert set(res["verdicts"]) == {"base", "ext"}
-    assert set(res["verdicts"]["base"]) == {"none", "ema200", "adx20"}
+    assert set(res["verdicts"]["base"]) == {c[0] for c in tt.cells_for("4h")}
+    assert {"none", "ema200", "adx20", "none+tp2r", "none+intrabar"} <= set(res["verdicts"]["base"])
+    assert {(r["group"], r["cell"]) for r in res["table"]} == {
+        (g, c[0]) for g in ("base", "ext") for c in tt.cells_for("4h")}
     book = de.get_book("4h")
     v = book.validation["base"]["none"]
     assert v["verdict"] in ("accept", "reject", "insufficient") and v["rule"] == de.rule_params()

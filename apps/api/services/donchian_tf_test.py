@@ -18,6 +18,27 @@ M5 — и с фильтрами из таблицы владельца там, �
     правило − контроль ≥ +0.20R в обеих половинах; средний R > 0 в обеих;
     ≥60% символов в плюсе; соседи выше контроля.
 
+Фиксация прибыли и вход без подтверждения закрытием (#donchian-exits-2026-12-11,
+запрос владельца 11.12: «логика, при которой фиксируется прибыль, возможно без
+подтверждения пробоя»). Тоже ячейки, заданы до замера, числа одни на все ТФ:
+  — выходы: tp2r (цель +2R целиком, иначе канал), half1r_be (половина на
+    +1R, остаток — безубыток и канал), chandelier3 (трейлинг 3 ATR от
+    экстремума вместо канала, пробой канала входа в обратную сторону —
+    разворот, как в книге: позиция на символ одна; трейлинг на D1 07.12 был
+    хуже канала);
+  — вход intrabar: как у исходных «черепах» — цена прошла канал внутри бара,
+    вход по уровню канала (по открытию, если открылись за ним), без ожидания
+    закрытия; бар с пробоем в обе стороны пропускается. Бар входа тоже
+    проверяется: экстремум в сторону сделки и закрытие — после входа, а
+    противоположный край мог быть и до; спорный стоп считается сработавшим,
+    как стоп и цель в одном баре. Книга пока так не входит — это проверка;
+  — без фильтра; контроль — случайный вход с теми же выходами. Выход сам
+    перевес не создаёт: на случайном входе любая схема выхода даёт около нуля
+    до издержек (остановка мартингала), поэтому сравнение с контролем — то же.
+Ячеек больше — выше шанс случайного accept; вердикт строгий (обе половины,
+доля символов, соседи), а принятый вариант идёт в деньги только через ту же
+книгу: dry_run и правило перехода.
+
 Вердикт пишется в книгу таймфрейма вместе со списком символов, на которых
 он измерен, и решает, какие ячейки (таймфрейм, группа, вариант) могут идти
 в деньги (services/donchian_live.py): выше бумаги — только эти символы. Отбирать
@@ -27,6 +48,7 @@ M5 — и с фильтрами из таблицы владельца там, �
 """
 from __future__ import annotations
 
+from array import array
 import random
 import threading
 import time
@@ -36,46 +58,199 @@ from services import donchian_engine as E
 from services import donchian_universe as U
 from services import htf_trend_test as H
 
+class _Acc:
+    """Сделки ячейки компактно (≈34 байта на сделку): прогон H1/M5 держит
+    миллионы сделок на все ячейки, словари в память сервиса не помещаются.
+    Словари собираются по одной ячейке на время подсчёта."""
+    __slots__ = ("sym", "side", "kind", "ts", "r", "held")
+
+    def __init__(self):
+        self.sym: list[str] = []
+        self.side = bytearray()
+        self.kind = bytearray()
+        self.ts = array("q")
+        self.r = array("d")
+        self.held = array("d")
+
+    def add(self, trades: list[dict]) -> "_Acc":
+        for t in trades:
+            self.sym.append(t["sym"])
+            self.side.append(1 if t["side"] == "long" else 0)
+            self.kind.append(1 if t["kind"] == "rule" else 0)
+            self.ts.append(int(t["ts"]))
+            self.r.append(float(t["r"]))
+            self.held.append(float(t["held_days"]))
+        return self
+
+    def __len__(self) -> int:
+        return len(self.r)
+
+    def dicts(self) -> list[dict]:
+        return [{"sym": s, "side": "long" if sd else "short", "exit": "channel",
+                 "kind": "rule" if k else "control", "ts": ts,
+                 "year": datetime.fromtimestamp(ts / 1000, tz=timezone.utc).year, "r": r, "held_days": h}
+                for s, sd, k, ts, r, h in zip(self.sym, self.side, self.kind, self.ts, self.r, self.held)]
+
+
 DAYS = {"1w": 3000.0, "1d": 3000.0, "4h": 1500.0, "1h": 730.0, "15m": 240.0, "5m": 120.0}
 PARAMS = [H.SYSTEMS["donchian"]["primary"]] + list(H.SYSTEMS["donchian"]["neighbors"])
 ATR_N = H.SYSTEMS["donchian"]["atr_n"]
+ENTRIES = ("close", "intrabar")
+
+
+def cells_for(tf: str) -> list[tuple[str, str, str, str]]:
+    """(имя ячейки, фильтр, вход, выход): фильтры таблицы с правилом 07.12 и
+    все сочетания входа и выхода без фильтра."""
+    out = [(E.cell_key(v), v, "close", "channel") for v in E.VARIANTS_BY_TF[tf]]
+    for entry in ENTRIES:
+        for ex in E.EXITS:
+            if entry == "close" and ex == "channel":
+                continue
+            out.append((E.cell_key("none", entry, ex), "none", entry, ex))
+    return out
+
+
+def intrabar_signals(cs: list, n: int) -> list[tuple[int, str, float]]:
+    """(бар входа, сторона, цена): цена прошла канал n прошлых баров внутри
+    бара i — вход по уровню канала или по открытию, если открылись за ним."""
+    out = []
+    for i in range(n, len(cs) - 1):
+        hi = max(float(c[2]) for c in cs[i - n:i])
+        lo = min(float(c[3]) for c in cs[i - n:i])
+        o, h, l = float(cs[i][1]), float(cs[i][2]), float(cs[i][3])
+        up, dn = h > hi, l < lo
+        if up and dn:
+            continue                      # пробой в обе стороны — порядок неизвестен
+        if up:
+            out.append((i, "long", max(o, hi)))
+        elif dn:
+            out.append((i, "short", min(o, lo)))
+    return out
+
+
+def simulate_x(cs: list, i_entry: int, side: str, *, entry: float, stop_dist: float, atr_abs: float,
+               exit_kind: str, chan, cost_pct: float, bar_days: float) -> dict | None:
+    """R сделки с выходом exit_kind. Вход по цене entry на баре i_entry, стоп
+    и выходы проверяются с него же. chan(j, side) — сигнал выйти по открытию
+    следующего бара: канал выхода, у chandelier3 — пробой в обратную сторону.
+    channel и chandelier3 без разворота повторяют htf_trend_test.simulate
+    (channel / trail) сделка в сделку. В одном баре стоп и цель — первым
+    считается стоп."""
+    is_long = side == "long"
+    sign = 1.0 if is_long else -1.0
+    if entry <= 0 or stop_dist <= 0:
+        return None
+    risk_pct = stop_dist / entry * 100
+    stop = entry - sign * stop_dist
+    tp = entry + sign * E.TP_R * stop_dist if exit_kind == "tp2r" else None
+    p1 = entry + sign * E.PARTIAL_R * stop_dist if exit_kind == "half1r_be" else None
+    extreme = entry
+    max_bars = int(H.MAX_HOLD_DAYS / bar_days)
+    j0 = i_entry
+    legs: list[tuple[float, float, int]] = []          # (доля, цена выхода, бар)
+    open_share = 1.0
+    pending = False
+    for j in range(j0, min(i_entry + max_bars, len(cs))):
+        o, h, l, c = (float(x) for x in cs[j][1:5])
+        if pending:                                     # выход по сигналу прошлого бара — на открытии
+            legs.append((open_share, o, j))
+            open_share = 0.0
+            break
+        if (l <= stop) if is_long else (h >= stop):
+            legs.append((open_share, min(o, stop) if is_long else max(o, stop), j))
+            open_share = 0.0
+            break
+        if tp is not None and ((h >= tp) if is_long else (l <= tp)):
+            legs.append((open_share, max(o, tp) if is_long else min(o, tp), j))
+            open_share = 0.0
+            break
+        if p1 is not None and ((h >= p1) if is_long else (l <= p1)):
+            legs.append((E.PARTIAL_SHARE, max(o, p1) if is_long else min(o, p1), j))
+            open_share = 1.0 - E.PARTIAL_SHARE
+            p1 = None
+            stop = entry                                # безубыток — со следующего бара
+        if exit_kind == "chandelier3":
+            extreme = max(extreme, h) if is_long else min(extreme, l)
+            trail = extreme - sign * E.CHANDELIER_ATR * atr_abs
+            stop = max(stop, trail) if is_long else min(stop, trail)
+        if chan(j, side):
+            pending = True
+    if open_share > 0:
+        j_exit = min(i_entry + max_bars, len(cs)) - 1
+        if j_exit < j0 + 1 and not legs:
+            return None
+        legs.append((open_share, float(cs[j_exit][4]), j_exit))
+    move = sum(sh * (px - entry) * sign / entry * 100 for sh, px, _ in legs)
+    funding = (sum(sh * H.FUNDING_PER_DAY_PCT * (j - i_entry + 1) * bar_days for sh, _, j in legs)
+               if is_long else 0.0)
+    exit_j = max(j for _, _, j in legs)
+    return {"r": (move - cost_pct - funding) / risk_pct, "exit_j": exit_j,
+            "held_days": (exit_j - i_entry + 1) * bar_days}
 
 
 def _seed(sym: str, tf: str, variant: str, params: tuple) -> str:
     # D1 без фильтра — тот же сид, что у htf_trend_test: контроль совпадает
-    # с замером 07.12 сделка в сделку.
+    # с замером 07.12 сделка в сделку. variant — имя ячейки (у прежних
+    # ячеек — имя фильтра, сиды прежние).
     if tf == "1d" and variant == "none":
         return f"{sym}:donchian:{params}"
     return f"{sym}:donchian:{tf}:{variant}:{params}"
 
 
 def symbol_trades(sym: str, cs: list, params: tuple, *, tf: str, variant: str, cost: float,
-                  with_control: bool = True) -> list[dict]:
-    """Сделки правила и контроля по символу (выход по каналу — правило книги)."""
+                  with_control: bool = True, entry: str = "close", exit_kind: str = "channel",
+                  cache: dict | None = None) -> list[dict]:
+    """Сделки правила и контроля по символу для ячейки (фильтр, вход, выход)."""
     from services.vol_trend_test import atr
 
+    cache = {} if cache is None else cache
     tf_ms = E.TF_MS[tf]
     bar_days = tf_ms / E.DAY_MS
-    a = atr(cs, ATR_N)
-    sigs = H.donchian_signals(cs, params[0])
+    a = cache.get("atr")
+    if a is None:
+        a = cache["atr"] = atr(cs, ATR_N)
+    key_sig = ("sig", entry, params[0])
+    sigs = cache.get(key_sig)
+    if sigs is None:
+        if entry == "intrabar":
+            sigs = intrabar_signals(cs, params[0])
+        else:
+            sigs = [(i0, sd, float(cs[i0][1])) for i0, sd in H.donchian_signals(cs, params[0]) if i0 < len(cs)]
+        cache[key_sig] = sigs
     if variant != "none":
-        ind = E.variant_indicators(cs, variant)
-        sigs = [(i0, sd) for i0, sd in sigs if E.variant_pass(variant, ind, cs, i0 - 1, sd, tf_ms)]
-    chan = H._channel_exit_fn("donchian", cs, params[1])
-    rnd = random.Random(_seed(sym, tf, variant, params))
+        ind = cache.get(("ind", variant))
+        if ind is None:
+            ind = cache[("ind", variant)] = E.variant_indicators(cs, variant)
+        # сигнальный бар: у входа по закрытию — предыдущий, у intrabar — сам бар входа
+        sigs = [x for x in sigs if E.variant_pass(variant, ind, cs, x[0] - 1 if entry == "close" else x[0],
+                                                   x[1], tf_ms, cost_pct=cost)]
+    if exit_kind == "chandelier3":
+        # канал не выход; пробой канала входа в обратную сторону — разворот
+        chan = cache.get(("rev", params[0]))
+        if chan is None:
+            opp: dict = {"long": set(), "short": set()}
+            for i0, sd in H.donchian_signals(cs, params[0]):
+                opp[sd].add(i0 - 1)              # бар закрытия за каналом
+            chan = cache[("rev", params[0])] = (
+                lambda j, side, _o=opp: j in _o["short" if side == "long" else "long"])
+    else:
+        chan = cache.get(("chan", params[1]))
+        if chan is None:
+            chan = cache[("chan", params[1])] = H._channel_exit_fn("donchian", cs, params[1])
+    rnd = random.Random(_seed(sym, tf, cell_key_of(variant, entry, exit_kind), params))
     trades: list[dict] = []
     busy_until = {"long": -1, "short": -1}
-    for i0, side in sigs:
-        if i0 <= busy_until[side] or i0 >= len(cs) or not a[i0 - 1]:
+    for i0, side, px in sigs:
+        atr_i = a[i0 - 1] if i0 >= 1 else None
+        if i0 <= busy_until[side] or i0 >= len(cs) or not atr_i:
             continue
-        entry = float(cs[i0][1])
-        risk = H.STOP_ATR * a[i0 - 1] / entry * 100
-        res = H.simulate(cs, i0, side, risk_pct=risk, atr_abs=a[i0 - 1], exit_kind="channel",
-                         channel_exit=chan, cost_pct=cost, bar_days=bar_days)
+        res = simulate_x(cs, i0, side, entry=px, stop_dist=H.STOP_ATR * atr_i, atr_abs=atr_i,
+                         exit_kind=exit_kind, chan=chan, cost_pct=cost, bar_days=bar_days)
         if res is None:
             continue
         busy_until[side] = res["exit_j"]
         ts = int(cs[i0][0])
+        # ключ exit — для сводки htf_trend_test (её читает вердикт); выход ячейки — в её имени
         trades.append({"sym": sym, "side": side, "exit": "channel", "kind": "rule", "ts": ts,
                        "year": datetime.fromtimestamp(ts / 1000, tz=timezone.utc).year, **res})
         if with_control:
@@ -85,8 +260,8 @@ def symbol_trades(sym: str, cs: list, params: tuple, *, tf: str, variant: str, c
             k = rnd.randrange(lo, len(cs) - 2)
             if a[k - 1]:
                 e2 = float(cs[k][1])
-                r2 = H.simulate(cs, k, side, risk_pct=H.STOP_ATR * a[k - 1] / e2 * 100, atr_abs=a[k - 1],
-                                exit_kind="channel", channel_exit=chan, cost_pct=cost, bar_days=bar_days)
+                r2 = simulate_x(cs, k, side, entry=e2, stop_dist=H.STOP_ATR * a[k - 1], atr_abs=a[k - 1],
+                                exit_kind=exit_kind, chan=chan, cost_pct=cost, bar_days=bar_days)
                 if r2:
                     t2 = int(cs[k][0])
                     trades.append({"sym": sym, "side": side, "exit": "channel", "kind": "control", "ts": t2,
@@ -94,22 +269,32 @@ def symbol_trades(sym: str, cs: list, params: tuple, *, tf: str, variant: str, c
     return trades
 
 
+def cell_key_of(variant: str, entry: str, exit_kind: str) -> str:
+    return E.cell_key(variant, entry, exit_kind)
+
+
+def _rows(x) -> list[dict]:
+    return x.dicts() if isinstance(x, _Acc) else (x or [])
+
+
 def cell_result(acc: dict, spans: dict, tf: str) -> dict:
-    """Сводка ячейки в формате htf_trend_test._result — его читает вердикт."""
+    """Сводка ячейки в формате htf_trend_test._result — его читает вердикт.
+    acc: параметры → список сделок или _Acc (словари — по одному набору
+    параметров за раз)."""
     prim = PARAMS[0]
     nb = {}
     for p in PARAMS[1:]:
-        s = H.summarize(acc.get(p, []), detail=False)
+        s = H.summarize(_rows(acc.get(p)), detail=False)
         nb["/".join(map(str, p))] = {k: {"rule": v["rule"].get("avg_r"), "control": v["control"].get("avg_r"),
                                          "n": v["rule"].get("n")} for k, v in s.items()}
     return {"system": "donchian", "tf": tf, "primary": "/".join(map(str, prim)),
-            "groups": H.summarize(acc.get(prim, [])), "neighbors": nb, "data_span": spans}
+            "groups": H.summarize(_rows(acc.get(prim))), "neighbors": nb, "data_span": spans}
 
 
 def evaluate(data: dict[str, list], *, tf: str, cost_fn, groups: dict[str, list[str]]) -> dict:
     """Чистая функция: вердикты по (группа, вариант) на готовых свечах."""
     out: dict = {}
-    for variant in E.VARIANTS_BY_TF[tf]:
+    for key, variant, entry, exit_kind in cells_for(tf):
         for group, syms in groups.items():
             acc = {p: [] for p in PARAMS}
             spans = {}
@@ -119,9 +304,10 @@ def evaluate(data: dict[str, list], *, tf: str, cost_fn, groups: dict[str, list[
                     continue
                 spans[sym] = H._span(cs)
                 for p in PARAMS:
-                    acc[p] += symbol_trades(sym, cs, p, tf=tf, variant=variant, cost=float(cost_fn(sym)))
+                    acc[p] += symbol_trades(sym, cs, p, tf=tf, variant=variant, cost=float(cost_fn(sym)),
+                                            entry=entry, exit_kind=exit_kind)
             res = cell_result(acc, spans, tf)
-            out.setdefault(group, {})[variant] = {"verdict": U.verdict(res), "summary": _brief(res)}
+            out.setdefault(group, {})[key] = {"verdict": U.verdict(res), "summary": _brief(res)}
     return out
 
 
@@ -138,6 +324,18 @@ def _brief(res: dict) -> dict:
     out["neighbors"] = res.get("neighbors")
     out["symbols"] = len(res.get("data_span") or {})
     return out
+
+
+def _row(group: str, key: str, verdict: dict, res: dict) -> dict:
+    """Строка сводной таблицы: ячейка, вердикт, правило и контроль, половины."""
+    both = (res.get("groups") or {}).get("both.channel") or {}
+    checks = verdict.get("checks") or {}
+    return {"group": group, "cell": key, "verdict": verdict.get("verdict"),
+            "n": (both.get("rule") or {}).get("n"), "rule_r": (both.get("rule") or {}).get("avg_r"),
+            "control_r": (both.get("control") or {}).get("avg_r"),
+            "rule_halves": checks.get("rule_halves"), "edge_halves": checks.get("rule_minus_control_halves"),
+            "symbols_positive": checks.get("symbols_positive"),
+            "max_drawdown_r": (both.get("curve") or {}).get("max_drawdown_r")}
 
 
 # ── фоновый прогон ──────────────────────────────────────────────────────────
@@ -181,7 +379,7 @@ def _worker(tf: str) -> None:
     groups = _groups()
     cost_fn = lambda s: float(tp_reachability.round_trip_cost_pct(s))  # noqa: E731
     try:
-        acc: dict = {}        # (группа, вариант, параметры) → сделки
+        acc: dict = {}        # (группа, ячейка, параметры) → сделки (_Acc)
         spans: dict = {}
         errors: dict = {}
         syms = [(g, s) for g, ss in groups.items() for s in ss]
@@ -199,28 +397,33 @@ def _worker(tf: str) -> None:
                 continue
             spans.setdefault(group, {})[sym] = H._span(cs)
             cost = cost_fn(sym)
-            for variant in E.VARIANTS_BY_TF[tf]:
+            cache: dict = {}
+            for key, variant, entry, exit_kind in cells_for(tf):
                 for p in PARAMS:
-                    acc.setdefault((group, variant, p), []).extend(
-                        symbol_trades(sym, cs, p, tf=tf, variant=variant, cost=cost))
+                    acc.setdefault((group, key, p), _Acc()).add(
+                        symbol_trades(sym, cs, p, tf=tf, variant=variant, cost=cost, entry=entry,
+                                      exit_kind=exit_kind, cache=cache))
             candle_store.forget(sym, tf)   # память: держим сделки, а не свечи
         verdicts: dict = {}
+        table: list[dict] = []
         for group in groups:
-            for variant in E.VARIANTS_BY_TF[tf]:
-                cell = {p: acc.get((group, variant, p), []) for p in PARAMS}
+            for key, _variant, _entry, _exit in cells_for(tf):
+                cell = {p: acc.get((group, key, p)) for p in PARAMS}
                 res = cell_result(cell, spans.get(group, {}), tf)
                 v = U.verdict(res)
                 covered = sorted(spans.get(group, {}))
-                verdicts.setdefault(group, {})[variant] = {"verdict": v, "summary": _brief(res),
-                                                           "symbols": covered}
+                verdicts.setdefault(group, {})[key] = {"verdict": v, "summary": _brief(res),
+                                                       "symbols": covered}
+                table.append(_row(group, key, v, res))
                 try:
-                    E.get_book(tf).record_validation(group, variant, v, symbols=covered)
+                    E.get_book(tf).record_validation(group, key, v, symbols=covered)
                 except Exception as exc:  # noqa: BLE001
-                    errors[f"record:{group}:{variant}"] = str(exc)[:200]
-        result = {"tf": tf, "rule": E.rule_params(), "days": DAYS[tf], "verdicts": verdicts, "errors": errors,
+                    errors[f"record:{group}:{key}"] = str(exc)[:200]
+        result = {"tf": tf, "table": table, "rule": E.rule_params(), "days": DAYS[tf], "verdicts": verdicts,
+                  "errors": errors,
                   "verdict_rule": {"min_symbols": U.MIN_SYMBOLS, "min_trades": U.MIN_TRADES,
                                    "min_edge_r": U.MIN_EDGE_R, "min_positive_share": U.MIN_POSITIVE_SHARE},
-                  "variants": list(E.VARIANTS_BY_TF[tf]), "finished_at": time.time()}
+                  "variants": [c[0] for c in cells_for(tf)], "finished_at": time.time()}
         with _LOCK:
             _RESULTS[tf] = result
             _STATE.update({"status": "done", "tf": None, "finished_at": time.time()})
@@ -241,7 +444,25 @@ def _stored(tf: str) -> dict | None:
             "note": "вердикты из книги; refresh=true — пересчитать"}
 
 
-def start_or_get(tf: str, refresh: bool = False) -> dict:
+def _compact(res: dict) -> dict:
+    keep = ("status", "tf", "table", "errors", "finished_at", "stored", "note", "progress", "elapsed_sec",
+            "running_tf", "error")
+    out = {k: res[k] for k in keep if k in res}
+    if "validation" in res and "table" not in res:
+        out["table"] = [{"group": g, "cell": k, "verdict": (v or {}).get("verdict"),
+                         "rule_halves": ((v or {}).get("checks") or {}).get("rule_halves"),
+                         "edge_halves": ((v or {}).get("checks") or {}).get("rule_minus_control_halves"),
+                         "symbols_positive": ((v or {}).get("checks") or {}).get("symbols_positive")}
+                        for g, by in (res.get("validation") or {}).items() for k, v in (by or {}).items()]
+    return out
+
+
+def start_or_get(tf: str, refresh: bool = False, compact: bool = False) -> dict:
+    res = _start_or_get(tf, refresh)
+    return _compact(res) if compact else res
+
+
+def _start_or_get(tf: str, refresh: bool = False) -> dict:
     if tf not in E.TF_MS:
         return {"status": "error", "error": f"таймфрейм {tf!r}: один из {list(E.TIMEFRAMES)}"}
     with _LOCK:
@@ -265,8 +486,9 @@ def start_or_get(tf: str, refresh: bool = False) -> dict:
         _STATE.clear()
         _STATE.update({"status": "running", "tf": tf, "started_at": time.time(), "progress": "0"})
     threading.Thread(target=_worker, args=(tf,), daemon=True).start()
-    hint = {"1w": "минуты", "1d": "1–3 минуты", "4h": "~10–20 минут", "1h": "~20–40 минут",
-            "15m": "~40–60 минут", "5m": "~60–90 минут"}[tf]
+    # 11.12: ячеек стало 8–10 вместо 1–3 (выходы, intrabar, costcap)
+    hint = {"1w": "минуты", "1d": "3–6 минут", "4h": "~15–30 минут", "1h": "~30–60 минут",
+            "15m": "~45–75 минут", "5m": "~60–120 минут"}[tf]
     return {"status": "computing", "tf": tf, "progress": "0",
             "note": f"качается история {tf} по {sum(len(v) for v in _groups().values())} символам — {hint}; "
                     f"опрашивай без refresh"}

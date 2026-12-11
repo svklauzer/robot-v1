@@ -505,15 +505,17 @@ def analytics_donchian_universe(days: float = 3000.0, refresh: bool = False):
 
 
 @router.get("/donchian-tf-test", dependencies=[Depends(require_owner_action)])
-def analytics_donchian_tf_test(tf: str = "1d", refresh: bool = False):
+def analytics_donchian_tf_test(tf: str = "1d", refresh: bool = False, compact: bool = False):
     """(#donchian-universal-2026-12-10) Дончиан 20/10 на таймфрейме tf (1w, 1d,
     4h, 1h, 15m, 5m) с вариантами из таблицы владельца: вердикт по правилу
     donchian_universe отдельно на группу base/ext и вариант. Вердикт пишется
     в книгу таймфрейма — по нему решается, какие ячейки могут идти в live.
-    В фоне; опрашивать без refresh (refresh=true — пересчитать)."""
+    (#donchian-exits-2026-12-11) Ячейки фиксации прибыли (tp2r, half1r_be,
+    chandelier3) и входа без закрытия (intrabar). compact=true — только
+    сводная таблица. В фоне; опрашивать без refresh (refresh=true — пересчитать)."""
     from services import donchian_tf_test
 
-    return donchian_tf_test.start_or_get(str(tf or "").strip().lower(), refresh=refresh)
+    return donchian_tf_test.start_or_get(str(tf or "").strip().lower(), refresh=refresh, compact=compact)
 
 
 

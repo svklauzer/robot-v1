@@ -120,12 +120,12 @@ def _accepted(book) -> dict[str, list[str]]:
     """Группа → символы, на которых вариант книги прошёл проверку с теми же
     параметрами правила. Запись без списка символов (формат до вечера 10.12)
     не считается: неизвестно, на чём она измерена."""
-    from services.donchian_engine import rule_params
+    from services.donchian_engine import cell_rule
 
-    rule = rule_params()
+    rule = cell_rule(book.cell_key)
     out: dict[str, list[str]] = {}
     for group, by_variant in (book.validation or {}).items():
-        v = (by_variant or {}).get(book.variant) or {}
+        v = (by_variant or {}).get(book.cell_key) or {}
         if v.get("verdict") == "accept" and v.get("rule") == rule and v.get("symbols"):
             out[group] = list(v["symbols"])
     return out
@@ -183,6 +183,10 @@ def live_blockers(book) -> list[str]:
         out.append("ENABLE_FUTURES=false — свопы выключены")
     if str(getattr(settings, "active_exchange", "okx") or "").lower() != "okx":
         out.append("live Дончиана сделан и проверен только для OKX")
+    if book.exit_kind != "channel":
+        # (#donchian-exits-2026-12-11) цель, половина и трейлинг живут в тике
+        # книги; на бирже их пока нет — в live такая книга не идёт
+        out.append(f"выход {book.exit_kind} в live пока не поддержан — только бумага и dry_run")
     if not validated_groups(book):
         out.append(f"нет ячейки с вердиктом accept — запусти /analytics/donchian-tf-test?tf={book.tf}"
                    f"&refresh=true")
@@ -569,7 +573,8 @@ def _realize_partial(book, p: dict, filled: float, px: float, fee: float | None)
     pnl = filled * (px - float(p["entry"])) * sign - float(fee_in_all) * frac - float(fee_out)
     led = book._ledger("live")
     led["realized"] = float(led.get("realized", 0.0)) + pnl
-    for k in ("notional", "risk_usd", "margin", "funding_usd"):
+    p["partial_pnl"] = float(p.get("partial_pnl", 0.0)) + pnl     # в запись сделки — при закрытии
+    for k in ("notional", "margin"):
         if p.get(k) is not None:
             p[k] = float(p[k]) * (1.0 - frac)
     p["fee_in"] = float(fee_in_all) * (1.0 - frac)
