@@ -42,6 +42,7 @@ const EXIT_RULE: Record<string, string> = {
 const SIDE: Record<string, string> = { long: "Лонг", short: "Шорт" };
 const MODE: Record<string, string> = { paper: "бумага", dry_run: "dry run", live: "LIVE" };
 const TF_LABEL: Record<string, string> = { "1w": "W1", "1d": "D1", "4h": "H4", "1h": "H1", "15m": "M15", "5m": "M5" };
+const TF_MS: Record<string, number> = { "1w": 604_800_000, "1d": 86_400_000, "4h": 14_400_000, "1h": 3_600_000, "15m": 900_000, "5m": 300_000 };
 const BAR_WORD: Record<string, string> = { "1w": "недель", "1d": "дней", "4h": "баров 4h", "1h": "баров 1h", "15m": "баров 15m", "5m": "баров 5m" };
 
 export default function DonchianPage() {
@@ -130,6 +131,10 @@ export default function DonchianPage() {
   const totals = state?.totals || {};
   const watch: Record<string, any> = state?.watch || {};
   const watchRows = Object.entries(watch).sort((a, b) => a[0].localeCompare(b[0]));
+  // закрытие последнего проверенного бара: сигнал в таблице уровней — про него
+  const lastBarTs = watchRows.reduce((m, [, w]: [string, any]) => Math.max(m, Number(w?.bar_ts) || 0), 0);
+  const lastBarClose = lastBarTs ? lastBarTs + (TF_MS[tf] || 0) : null;
+  const breakouts = watchRows.filter(([, w]: [string, any]) => w?.breakout).length;
   const lv = state?.live || {};
   const bars = BAR_WORD[tf] || "баров";
 
@@ -309,6 +314,9 @@ export default function DonchianPage() {
         <h2 className="mb-1 text-sm font-semibold uppercase tracking-wide text-emerald-100/50">Уровни на следующий бар</h2>
         <p className="mb-3 text-xs text-emerald-100/40">
           Закрытие бара выше «пробоя вверх» — лонг, ниже «пробоя вниз» — шорт. Каналы пересчитываются после закрытия каждого бара.
+          {" "}«Сигнал» — пробой на последнем закрытом баре{lastBarClose ? ` (закрылся ${fmtDate(lastBarClose)})` : ""}:{" "}
+          {breakouts ? `пробой у ${breakouts} из ${watchRows.length}` : "пробоя нет ни у одной монеты"}
+          {tf === "1d" || tf === "1w" ? " — на старших ТФ пробой бывает в отдельные дни, чаще у всех «нет»." : "."}
         </p>
         {watchRows.length === 0 ? (
           <div className="text-sm text-emerald-100/50">Уровни появятся после первого закрытого бара.</div>
@@ -324,7 +332,7 @@ export default function DonchianPage() {
                   <th className="pr-3">Пробой вниз</th>
                   <th className="pr-3">До пробоя</th>
                   <th className="pr-3">ATR</th>
-                  <th className="pr-3">Сигнал бара</th>
+                  <th className="pr-3">Сигнал</th>
                 </tr>
               </thead>
               <tbody>
@@ -338,7 +346,7 @@ export default function DonchianPage() {
                     <td className="pr-3 text-emerald-100/60">{fmtPct(dist(w.close, w.next_entry_low))}</td>
                     <td className="pr-3">{fmtPx(w.atr)}</td>
                     <td className={"pr-3 " + (w.breakout === "long" ? "text-emerald-300" : w.breakout === "short" ? "text-red-300" : "text-emerald-100/40")}>
-                      {w.breakout ? SIDE[w.breakout] : "—"}
+                      {w.breakout ? SIDE[w.breakout] : "нет"}
                     </td>
                   </tr>
                 ))}
