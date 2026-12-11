@@ -789,6 +789,9 @@ class DonchianBook:
                     if pos is not None:
                         self._charge_funding(pos, fund_per_bar)       # funding за прошедший бар
                         pos["mark"] = price
+                        if pos.get("cost_r") is None and pos.get("stop_pct"):
+                            # позиции, открытые до 11.12, — издержки в R задним числом
+                            pos["cost_r"] = round(self._cost_pct(sym) / float(pos["stop_pct"]), 4)
                         if pos.get("exit_kind") == "chandelier3":
                             # канал не выход: выходит трейлинг; пробой в обратную
                             # сторону — разворот (одна позиция на символ)

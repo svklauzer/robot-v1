@@ -210,15 +210,16 @@ export default function DonchianPage() {
         {/* (#donchian-exits-2026-12-11) Сколько R съедают издержки: плюс до издержек и минус после — дело не в направлении */}
         {state?.costs ? (
           <Card
-            title="Издержки в R"
-            value={state.costs.closed ? `${fmt(state.costs.avg_cost_r)}R на сделку` : `${fmt(state.costs.open_median_cost_r)}R`}
+            title="Издержки в R на сделку"
+            value={`${fmt(state.costs.closed ? state.costs.avg_cost_r : state.costs.open_median_cost_r)}R`}
             sub={
               state.costs.closed
                 ? `до издержек ср. ${fmt(state.costs.avg_gross_r)}R · после ${fmt(state.costs.avg_r)}R` +
                   (state.costs.open_median_cost_r != null ? ` · у открытых ≈${fmt(state.costs.open_median_cost_r)}R` : "")
                 : "медиана у открытых позиций"
             }
-            tone={tone(state.costs.avg_gross_r)}
+            // красная — когда издержки сами по себе ≥ 0.2R (порог costcap), а не по знаку итога
+            tone={(state.costs.closed ? state.costs.avg_cost_r : state.costs.open_median_cost_r) >= 0.2 ? "bad" : "default"}
           />
         ) : null}
         {/* (#donchian-universe-2026-12-08) Исходные 15 и расширение считаются отдельно */}

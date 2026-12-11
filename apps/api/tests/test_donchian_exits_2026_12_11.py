@@ -324,3 +324,16 @@ def test_book_shows_how_much_of_r_the_costs_eat(cfg):
     assert costs["closed"] == 1
     assert costs["avg_gross_r"] == pytest.approx(costs["avg_r"] + costs["avg_cost_r"] + costs["avg_funding_r"])
     assert costs["avg_cost_r"] == pytest.approx(p["cost_r"], rel=1e-3)
+
+
+def test_positions_opened_before_the_update_get_their_cost_on_the_next_bar(cfg):
+    cfg.setattr(de.DonchianBook, "_cost_pct", staticmethod(lambda s: 0.3))
+    book, mkt, close, p = _book("channel", cfg)
+    p.pop("cost_r")
+    assert book.snapshot(with_prices=False)["costs"]["open_median_cost_r"] is None
+    nxt = [mkt.bars["A/USDT"][-1][0] + H4, 105, 105.5, 104.5, 105.2, 1]
+    mkt.bars["A/USDT"] = mkt.bars["A/USDT"] + [nxt]
+    mkt.price["A/USDT"] = 105.2
+    book.tick(nxt[0] + H4 + 60_000)
+    assert book.positions["A/USDT"]["cost_r"] == pytest.approx(0.3 / p["stop_pct"], rel=1e-3)
+    assert book.snapshot(with_prices=False)["costs"]["open_median_cost_r"] == book.positions["A/USDT"]["cost_r"]
