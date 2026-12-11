@@ -436,7 +436,9 @@ function LiveBlock({ lv, live, busy, onClearHalt }: { lv: any; live: any; busy: 
           {ev.last?.would_reject ? <div className="text-xs text-red-300">последний: {ev.last.would_reject}</div> : null}
         </div>
         <div>
-          <div className="text-xs text-emerald-100/50">Счёт live</div>
+          <div className="text-xs text-emerald-100/50" title="Сумма закрытых live-сделок Дончиана. Баланс счёта — строкой ниже («Капитал робота на бирже»).">
+            Результат live-сделок
+          </div>
           <div className={"text-lg font-bold " + toneCls(led.realized)}>{fmt(led.realized)} USDT</div>
           <div className="text-xs text-emerald-100/50">
             сделок {led.closed ?? 0} · просадка {fmt(lv.drawdown_pct)}% · разрыв к бумаге {fmt(lv.execution_gap?.mean_r, 3)}R
@@ -445,7 +447,7 @@ function LiveBlock({ lv, live, busy, onClearHalt }: { lv: any; live: any; busy: 
       </div>
       {cap ? (
         <div className="mt-3 text-xs text-emerald-100/60">
-          Капитал робота на бирже {fmt(cap.robot_capital)} USDT (свободно {fmt(cap.free_usdt)}, маржа Дончиана {fmt(cap.donchian_margin)}) ·
+          Капитал робота на бирже {fmt(cap.robot_capital)} USDT (свободно {fmt(cap.free_usdt)}, маржа открытых live-позиций Дончиана {fmt(cap.donchian_margin)}) ·
           конверт {fmt(cap.envelope_pct, 0)}% = {fmt(cap.envelope_usdt)} USDT · на книгу {fmt(cap.book_capital)} USDT
           {cap.source === "exchange_unavailable" ? " · баланс биржи не прочитан" : ""}
         </div>
