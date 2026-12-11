@@ -2131,7 +2131,7 @@ class Settings(BaseSettings):
     # (#donchian-live-2026-12-10) 2.0 → 1.0, решение владельца 10.12: риск live
     # = 1%; бумага — тем же числом (бумага = live). Бэктест портфеля 07.12: 2% —
     # ~90%/год при просадке −77%, 1% — ~58% при −53%, 0.5% — ~32% при −34%.
-    DONCHIAN_RISK_PCT: float = 100.0             # риск на сделку, % капитала книги
+    DONCHIAN_RISK_PCT: float = 1.0             # риск на сделку, % капитала книги
     DONCHIAN_MAX_LEVERAGE: float = 100.0        # номинал всех позиций / капитал
     DONCHIAN_START_EQUITY_USDT: float = 0.0    # 0 — RISK_EQUITY_USDT
     DONCHIAN_FUNDING_PER_DAY_PCT: float = 0.03 # лонгу, как в бэктесте
@@ -2165,7 +2165,7 @@ class Settings(BaseSettings):
     DONCHIAN_EXECUTION_MODE: str = "live"     # paper | dry_run | live
     DONCHIAN_LIVE_ENABLED: bool = True        # второй ключ: без него live → dry_run
     DONCHIAN_LIVE_TIMEFRAMES: str = "1d"       # книги, которым разрешено выше бумаги
-    DONCHIAN_LIVE_MAX_RISK_PCT: float = 100.0    # риск выше — блокер live
+    DONCHIAN_LIVE_MAX_RISK_PCT: float = 1.0    # риск выше — блокер live
     # Изолированная маржа: убыток позиции ограничен её маржой. Плечо позиции —
     # наибольшее, при котором ликвидация дальше стопа на половину его ширины
     # плюс маржа обслуживания: при 10× ликвидация в ~9.5% от входа, а стоп
