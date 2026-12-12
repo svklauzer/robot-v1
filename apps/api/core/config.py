@@ -2163,7 +2163,7 @@ class Settings(BaseSettings):
     # к Дончиану не относятся).
     DONCHIAN_ENVELOPE_PCT: float = 25.0        # доля капитала робота на бирже
     DONCHIAN_EXECUTION_MODE: str = "paper"     # paper | dry_run | live
-    DONCHIAN_LIVE_ENABLED: bool = False        # второй ключ: без него live → dry_run
+    DONCHIAN_LIVE_ENABLED: bool = True        # второй ключ: без него live → dry_run
     DONCHIAN_LIVE_TIMEFRAMES: str = "1d"       # книги, которым разрешено выше бумаги
     DONCHIAN_LIVE_MAX_RISK_PCT: float = 1.0    # риск выше — блокер live
     # Изолированная маржа: убыток позиции ограничен её маржой. Плечо позиции —

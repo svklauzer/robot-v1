@@ -564,7 +564,7 @@ services:
       - key: DONCHIAN_EXECUTION_MODE
         value: "dry_run"
       - key: DONCHIAN_LIVE_ENABLED
-        value: "false"
+        value: "true"
       - key: DONCHIAN_LIVE_TIMEFRAMES
         value: "1d"
       # доля капитала робота на бирже; конверт направленных 70 → 45 (сумма 95)
