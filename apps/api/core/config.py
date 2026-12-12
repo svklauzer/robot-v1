@@ -956,7 +956,7 @@ class Settings(BaseSettings):
     GRID_MARGIN_ISOLATED_MAX_LEV: float = 1.0
 
     ENABLE_FUTURES: bool = True # 24.11: синхрон с render
-    FUTURES_LEVERAGE: int = 100
+    FUTURES_LEVERAGE: int = 10
     ALLOW_SHORTS: bool = True
     SIGNAL_PROFILE: str = "learning"
     EXECUTION_MARKET: str = "spot"
@@ -1736,7 +1736,7 @@ class Settings(BaseSettings):
     # Динамическое плечо по conviction (грейд × сила тренда × волатильность).
     # OFF → плечо всегда 1.0 (без эффекта).
     ENABLE_SMART_LEVERAGE: bool = False
-    MAX_LEVERAGE: float = 100.0               # жёсткий потолок плеча (догма)
+    MAX_LEVERAGE: float = 10.0               # жёсткий потолок плеча (догма)
     # Суммарный риск по ВСЕМ открытым сделкам, % эквити (портфельный бюджет).
     PORTFOLIO_RISK_BUDGET_PCT: float = 6.0
     # Множители conviction по грейду (вклад в плечо).
