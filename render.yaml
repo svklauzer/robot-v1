@@ -556,6 +556,11 @@ services:
       # /analytics/donchian-tf-test?tf=…
       - key: DONCHIAN_TIMEFRAMES
         value: "1w,1d,4h,1h,15m,5m"
+      # (#donchian-wfo-2026-12-16) книги торгуют настройками подбора своего ТФ
+      # (/analytics/donchian-wfo?tf=…&refresh=true): на бумаге — сразу после
+      # прогона; D1 (выше бумаги) — только при accept подбора и выходе по каналу.
+      - key: DONCHIAN_WFO_APPLY
+        value: "1w,1d,4h,1h,15m,5m"
       # (#donchian-live-2026-12-10) отдельное правило перехода. dry_run: путь
       # реального ордера целиком без отправки, капитал — с биржи; копит
       # доказательства исполнения. Live = DONCHIAN_EXECUTION_MODE "live" +

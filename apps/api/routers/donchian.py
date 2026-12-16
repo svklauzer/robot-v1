@@ -37,6 +37,9 @@ def donchian_books():
                     "avg_r": round(sum(rs) / len(rs), 4) if rs else None,
                     "configured_mode": dl.configured_mode(tf), "effective_mode": mode,
                     "validated_groups": dl.validated_groups(book),
+                    # (#donchian-wfo-2026-12-16) чем торгуют группы: настройки подбора или правило 07.12
+                    "params": {g: (de.params_key(book.params_for(g)) if book.params_for(g) else None)
+                               for g in ("base", "ext")},
                     "validation": {g: {v: (x or {}).get("verdict") for v, x in (by_v or {}).items()}
                                    for g, by_v in (book.validation or {}).items()}})
     return {"books": out, "timeframes_setting": sorted(active, key=de.TIMEFRAMES.index)}

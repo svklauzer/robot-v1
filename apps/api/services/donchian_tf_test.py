@@ -132,10 +132,11 @@ def simulate_x(cs: list, i_entry: int, side: str, *, entry: float, stop_dist: fl
                exit_kind: str, chan, cost_pct: float, bar_days: float) -> dict | None:
     """R сделки с выходом exit_kind. Вход по цене entry на баре i_entry, стоп
     и выходы проверяются с него же. chan(j, side) — сигнал выйти по открытию
-    следующего бара: канал выхода, у chandelier3 — пробой в обратную сторону.
+    следующего бара: канал выхода, у трейлинга — пробой в обратную сторону.
     channel и chandelier3 без разворота повторяют htf_trend_test.simulate
     (channel / trail) сделка в сделку. В одном баре стоп и цель — первым
-    считается стоп."""
+    считается стоп. Трейлинг k ATR — у chandelier3 (k = 3) и у выходов
+    trailK сетки подбора (#donchian-wfo-2026-12-16)."""
     is_long = side == "long"
     sign = 1.0 if is_long else -1.0
     if entry <= 0 or stop_dist <= 0:
@@ -145,6 +146,7 @@ def simulate_x(cs: list, i_entry: int, side: str, *, entry: float, stop_dist: fl
     tp = entry + sign * E.TP_R * stop_dist if exit_kind == "tp2r" else None
     p1 = entry + sign * E.PARTIAL_R * stop_dist if exit_kind == "half1r_be" else None
     extreme = entry
+    k_trail = E.trail_mult(exit_kind)
     max_bars = int(H.MAX_HOLD_DAYS / bar_days)
     j0 = i_entry
     legs: list[tuple[float, float, int]] = []          # (доля, цена выхода, бар)
@@ -169,9 +171,9 @@ def simulate_x(cs: list, i_entry: int, side: str, *, entry: float, stop_dist: fl
             open_share = 1.0 - E.PARTIAL_SHARE
             p1 = None
             stop = entry                                # безубыток — со следующего бара
-        if exit_kind == "chandelier3":
+        if k_trail is not None:
             extreme = max(extreme, h) if is_long else min(extreme, l)
-            trail = extreme - sign * E.CHANDELIER_ATR * atr_abs
+            trail = extreme - sign * k_trail * atr_abs
             stop = max(stop, trail) if is_long else min(stop, trail)
         if chan(j, side):
             pending = True
@@ -224,7 +226,7 @@ def symbol_trades(sym: str, cs: list, params: tuple, *, tf: str, variant: str, c
         # сигнальный бар: у входа по закрытию — предыдущий, у intrabar — сам бар входа
         sigs = [x for x in sigs if E.variant_pass(variant, ind, cs, x[0] - 1 if entry == "close" else x[0],
                                                    x[1], tf_ms, cost_pct=cost)]
-    if exit_kind == "chandelier3":
+    if E.trail_mult(exit_kind) is not None:
         # канал не выход; пробой канала входа в обратную сторону — разворот
         chan = cache.get(("rev", params[0]))
         if chan is None:
@@ -483,6 +485,12 @@ def _start_or_get(tf: str, refresh: bool = False) -> dict:
             stored = _stored(tf)
             if stored:
                 return {"status": "done", **stored}
+        from services import donchian_wfo
+
+        if donchian_wfo.running():
+            # (#donchian-wfo-2026-12-16) подбор и проверка не идут одновременно: память и CPU сервиса
+            return {"status": "busy", "running": "donchian-wfo", "running_tf": donchian_wfo._STATE.get("tf"),
+                    "note": "идёт подбор donchian-wfo — проверка запустится после него (повтори запрос)"}
         _STATE.clear()
         _STATE.update({"status": "running", "tf": tf, "started_at": time.time(), "progress": "0"})
     threading.Thread(target=_worker, args=(tf,), daemon=True).start()

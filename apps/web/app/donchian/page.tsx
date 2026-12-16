@@ -10,6 +10,9 @@
 // (#donchian-exits-2026-12-11) Выход книги — фиксация прибыли (цель +2R,
 // половина на +1R и безубыток, трейлинг 3 ATR) или канал; задаётся
 // DONCHIAN_EXITS, позиция живёт с тем выходом, с каким открыта.
+// (#donchian-wfo-2026-12-16) Подбор настроек под таймфрейм (walk-forward):
+// блок «Подбор настроек» — что выбрано, вердикт вне выборки, опорные правила.
+// Книга торгует выбором, если ТФ в DONCHIAN_WFO_APPLY (выше бумаги — при accept).
 
 import { useEffect, useRef, useState } from "react";
 import AppShell from "../../components/AppShell";
@@ -39,7 +42,26 @@ const EXIT_RULE: Record<string, string> = {
   half1r_be: "половина на +1R, остаток — безубыток и канал",
   chandelier3: "трейлинг 3 ATR от экстремума, обратный пробой — разворот",
 };
+const VERDICT: Record<string, string> = { accept: "accept — перевес вне выборки", reject: "reject — перевеса нет", insufficient: "мало данных" };
+const GROUP_LABEL: Record<string, string> = { base: "исходные монеты", ext: "расширение" };
 const SIDE: Record<string, string> = { long: "Лонг", short: "Шорт" };
+
+// Клетка подбора "n20.trail3.ema50.adx20.chop40" → «канал 20 · трейлинг 3 ATR · EMA50 · ADX ≥ 20 · CHOP < 40»
+function paramsLabel(key: any): string {
+  const m = /^n(\d+)\.(channel|trail\d+)\.ema(\d+)\.adx(\d+)\.chop(\d+)$/.exec(String(key || ""));
+  if (!m) return String(key || "—");
+  const n = Number(m[1]);
+  const exitN: Record<number, number> = { 10: 5, 20: 10, 30: 15, 55: 20 };
+  const parts = [`канал ${n}`];
+  parts.push(m[2] === "channel" ? `выход по каналу ${exitN[n] ?? Math.floor(n / 2)}, стоп 2 ATR` : `стоп и трейлинг ${m[2].slice(5)} ATR`);
+  if (m[3] !== "0") parts.push(`EMA${m[3]}`);
+  if (m[4] !== "0") parts.push(`ADX ≥ ${m[4]}`);
+  if (m[5] !== "0") parts.push(`CHOP < ${m[5]}`);
+  return parts.join(" · ");
+}
+function isTrail(kind: any): boolean {
+  return kind === "chandelier3" || /^trail\d+$/.test(String(kind || ""));
+}
 const MODE: Record<string, string> = { paper: "бумага", dry_run: "dry run", live: "LIVE" };
 const TF_LABEL: Record<string, string> = { "1w": "W1", "1d": "D1", "4h": "H4", "1h": "H1", "15m": "M15", "5m": "M5" };
 const TF_MS: Record<string, number> = { "1w": 604_800_000, "1d": 86_400_000, "4h": 14_400_000, "1h": 3_600_000, "15m": 900_000, "5m": 300_000 };
@@ -153,6 +175,12 @@ export default function DonchianPage() {
             {(rule.sides || []).map((s: string) => SIDE[s] || s).join(" и ") || "—"}
             {state?.variant && state.variant !== "none" ? `, фильтр ${VARIANT_LABEL[state.variant] || state.variant}` : ""}. Исполнение:{" "}
             {MODE[lv.effective_mode] || lv.effective_mode || "бумага"}.
+            {state?.params?.base || state?.params?.ext
+              ? ` Настройки подбора: ${["base", "ext"]
+                  .filter((g) => state.params[g])
+                  .map((g) => `${GROUP_LABEL[g]} — ${paramsLabel(state.params[g])}`)
+                  .join("; ")}.`
+              : ""}
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -187,6 +215,7 @@ export default function DonchianPage() {
             <span className="ml-2 text-xs font-normal text-emerald-100/50">
               {b.active === false ? "выкл" : MODE[b.effective_mode] || "бумага"}
               {b.validated_groups?.length ? " ✓" : ""}
+              {b.params?.base || b.params?.ext ? " · подбор" : ""}
               {b.positions ? ` · ${b.positions} поз.` : ""}
             </span>
           </button>
@@ -204,6 +233,8 @@ export default function DonchianPage() {
       </div>
 
       <LiveBlock lv={lv} live={live} busy={busy} onClearHalt={clearHalt} />
+
+      <WfoBlock state={state} tf={tf} />
 
       <section className="grid grid-cols-2 gap-4 md:grid-cols-3 xl:grid-cols-6">
         <Card title="Новые входы" value={state?.auto ? "ВКЛ" : "ВЫКЛ"} tone={state?.auto ? "good" : "warn"} sub={state?.enabled === false ? "движок выключен в конфиге" : ""} />
@@ -264,7 +295,14 @@ export default function DonchianPage() {
               <tbody>
                 {positions.map((p) => (
                   <tr key={p.symbol} className="border-t border-emerald-950/60">
-                    <td className="py-2 pr-3 font-semibold text-emerald-200">{p.symbol}</td>
+                    <td className="py-2 pr-3 font-semibold text-emerald-200">
+                      {p.symbol}
+                      {p.params ? (
+                        <span className="ml-1 text-xs font-normal text-sky-300/80" title={paramsLabel(p.params)}>
+                          подбор
+                        </span>
+                      ) : null}
+                    </td>
                     <td className={"pr-3 " + (p.mode === "live" ? "font-bold text-amber-300" : "text-emerald-100/60")}>
                       {MODE[p.mode] || p.mode}
                       {p.pending_exit ? <span className="ml-1 text-red-300" title={p.pending_exit.error}>выход повторяется</span> : null}
@@ -281,7 +319,7 @@ export default function DonchianPage() {
                       ) : null}
                     </td>
                     <td className="pr-3">
-                      {p.exit_kind === "chandelier3" ? (
+                      {isTrail(p.exit_kind) ? (
                         "трейлинг (стоп)"
                       ) : (
                         <>
@@ -338,7 +376,14 @@ export default function DonchianPage() {
               <tbody>
                 {watchRows.map(([sym, w]) => (
                   <tr key={sym} className="border-t border-emerald-950/60">
-                    <td className="py-2 pr-3 font-semibold text-emerald-200">{sym}</td>
+                    <td className="py-2 pr-3 font-semibold text-emerald-200">
+                      {sym}
+                      {w.params ? (
+                        <span className="ml-1 text-xs font-normal text-sky-300/80" title={paramsLabel(w.params)}>
+                          подбор
+                        </span>
+                      ) : null}
+                    </td>
                     <td className="pr-3">{fmtPx(w.close)}</td>
                     <td className="pr-3">{fmtPx(w.next_entry_high)}</td>
                     <td className="pr-3 text-emerald-100/60">{fmtPct(dist(w.close, w.next_entry_high))}</td>
@@ -436,7 +481,9 @@ function LiveBlock({ lv, live, busy, onClearHalt }: { lv: any; live: any; busy: 
           {ev.last?.would_reject ? <div className="text-xs text-red-300">последний: {ev.last.would_reject}</div> : null}
         </div>
         <div>
-          <div className="text-xs text-emerald-100/50">Счёт live</div>
+          <div className="text-xs text-emerald-100/50" title="Сумма закрытых live-сделок Дончиана. Баланс счёта — строкой ниже («Капитал робота на бирже»).">
+            Результат live-сделок
+          </div>
           <div className={"text-lg font-bold " + toneCls(led.realized)}>{fmt(led.realized)} USDT</div>
           <div className="text-xs text-emerald-100/50">
             сделок {led.closed ?? 0} · просадка {fmt(lv.drawdown_pct)}% · разрыв к бумаге {fmt(lv.execution_gap?.mean_r, 3)}R
@@ -445,7 +492,7 @@ function LiveBlock({ lv, live, busy, onClearHalt }: { lv: any; live: any; busy: 
       </div>
       {cap ? (
         <div className="mt-3 text-xs text-emerald-100/60">
-          Капитал робота на бирже {fmt(cap.robot_capital)} USDT (свободно {fmt(cap.free_usdt)}, маржа Дончиана {fmt(cap.donchian_margin)}) ·
+          Капитал робота на бирже {fmt(cap.robot_capital)} USDT (свободно {fmt(cap.free_usdt)}, маржа открытых live-позиций Дончиана {fmt(cap.donchian_margin)}) ·
           конверт {fmt(cap.envelope_pct, 0)}% = {fmt(cap.envelope_usdt)} USDT · на книгу {fmt(cap.book_capital)} USDT
           {cap.source === "exchange_unavailable" ? " · баланс биржи не прочитан" : ""}
         </div>
@@ -470,6 +517,93 @@ function LiveBlock({ lv, live, busy, onClearHalt }: { lv: any; live: any; busy: 
       ) : lv.effective_mode === "live" ? (
         <div className="mt-3 text-sm text-amber-300">Все условия выполнены — новые входы по проверенным ячейкам идут реальными ордерами.</div>
       ) : null}
+    </section>
+  );
+}
+
+// (#donchian-wfo-2026-12-16) Подбор настроек: чем торгует книга, вердикт вне выборки, фолды, опорные правила
+function WfoBlock({ state, tf }: { state: any; tf: string }) {
+  const wfo: Record<string, any> = state?.wfo || {};
+  const reasons: Record<string, string> = state?.params_reason || {};
+  const groups = ["base", "ext"];
+  const run = `/analytics/donchian-wfo?tf=${tf}&refresh=true`;
+  return (
+    <section className="rounded-2xl border border-sky-900/60 bg-black/30 p-5">
+      <h2 className="mb-1 text-sm font-semibold uppercase tracking-wide text-emerald-100/50">Подбор настроек (walk-forward)</h2>
+      <p className="mb-3 text-xs text-emerald-100/40">
+        Сетка 144 клеток: канал 10/20/55, выход по каналу или трейлинг 2/3/4 ATR, фильтры EMA50/200, ADX ≥ 20, Choppiness &lt; 40. История
+        делится на 4 периода; настройки для каждого следующего выбираются только по сделкам, закрытым раньше. Вердикт — по сделкам,
+        которых подбор не видел, против случайного входа. Средний R выбранной клетки на всей истории — в выборке и перевесом не является.
+        {state?.wfo_applied ? "" : " Подбор для этого ТФ не включён (DONCHIAN_WFO_APPLY) — книга торгует правилом 07.12."}
+      </p>
+      <div className="grid gap-4 md:grid-cols-2">
+        {groups.map((g) => {
+          const w = wfo[g];
+          return (
+            <div key={g} className="rounded-xl border border-emerald-950 bg-black/20 p-3 text-sm">
+              <div className="mb-1 font-semibold text-emerald-200">{GROUP_LABEL[g]}</div>
+              <div className="text-xs text-emerald-100/60">
+                {state?.params?.[g] ? `Торгуется: ${paramsLabel(state.params[g])}` : reasons[g] || "—"}
+              </div>
+              {!w ? (
+                <div className="mt-2 text-xs text-emerald-100/50">Прогона ещё не было: {run}</div>
+              ) : (
+                <>
+                  <div className={"mt-2 font-semibold " + (w.verdict === "accept" ? "text-emerald-300" : w.verdict === "reject" ? "text-red-300" : "text-amber-300")}>
+                    {VERDICT[w.verdict] || w.verdict || "—"}
+                    <span className="ml-2 text-xs font-normal text-emerald-100/50">{fmtDate(w.at)}</span>
+                  </div>
+                  <div className="text-xs text-emerald-100/60">
+                    Вне выборки: {w.oos?.n ?? 0} сделок · ср. {fmt(w.oos?.rule_r)}R против случайного входа {fmt(w.oos?.control_r)}R
+                    {w.checks?.rule_minus_control_halves
+                      ? ` · перевес по половинам ${w.checks.rule_minus_control_halves.map((x: any) => fmt(x)).join(" / ")}R`
+                      : ""}
+                    {w.checks?.symbols_positive ? ` · монет в плюсе ${w.checks.symbols_positive}` : ""}
+                  </div>
+                  <div className="mt-1 text-xs text-emerald-100/60">
+                    Выбор сейчас: {w.selected ? paramsLabel(w.selected) : "нет клетки с ≥50 сделками"}
+                    {w.selected_in_sample?.n ? ` (в выборке ${w.selected_in_sample.n} сделок, ср. ${fmt(w.selected_in_sample.avg_r)}R)` : ""}
+                  </div>
+                  <table className="mt-2 w-full text-xs">
+                    <thead className="text-left text-emerald-100/40">
+                      <tr>
+                        <th className="pr-2">Период</th>
+                        <th className="pr-2">Выбрано до него</th>
+                        <th className="pr-2">В выборке</th>
+                        <th className="pr-2">Вне выборки</th>
+                        <th>Случайный вход</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {(w.per_fold || []).map((f: any) => (
+                        <tr key={f.fold} className="border-t border-emerald-950/60">
+                          <td className="py-1 pr-2 text-emerald-100/60">
+                            {f.from} — {f.to}
+                          </td>
+                          <td className="pr-2" title={f.selected || ""}>
+                            {f.selected ? paramsLabel(f.selected) : "—"}
+                          </td>
+                          <td className="pr-2">{f.in_sample?.n ? `${fmt(f.in_sample.avg_r)}R (${f.in_sample.n})` : "—"}</td>
+                          <td className={"pr-2 " + toneCls(f.oos?.avg_r)}>{f.oos?.n ? `${fmt(f.oos.avg_r)}R (${f.oos.n})` : "—"}</td>
+                          <td className="text-emerald-100/60">{fmt(f.oos?.control_avg_r)}R</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                  <div className="mt-2 text-xs text-emerald-100/60">
+                    {Object.entries(w.refs || {}).map(([name, r]: [string, any]) => (
+                      <div key={name}>
+                        {name === "video" ? "Правило из видео" : "Правило 07.12"} ({paramsLabel(r.cell)}): {r.verdict?.verdict || "—"}, ср.{" "}
+                        {fmt(r.rule_r)}R против {fmt(r.control_r)}R ({r.n ?? 0} сделок, вся история)
+                      </div>
+                    ))}
+                  </div>
+                </>
+              )}
+            </div>
+          );
+        })}
+      </div>
     </section>
   );
 }

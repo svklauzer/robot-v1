@@ -122,11 +122,12 @@ def _accepted(book) -> dict[str, list[str]]:
     не считается: неизвестно, на чём она измерена."""
     from services.donchian_engine import cell_rule
 
-    rule = cell_rule(book.cell_key)
     out: dict[str, list[str]] = {}
     for group, by_variant in (book.validation or {}).items():
-        v = (by_variant or {}).get(book.cell_key) or {}
-        if v.get("verdict") == "accept" and v.get("rule") == rule and v.get("symbols"):
+        # (#donchian-wfo-2026-12-16) группа на настройках подбора — ячейка "wfo"
+        key = book.cell_key_for(group) if hasattr(book, "cell_key_for") else book.cell_key
+        v = (by_variant or {}).get(key) or {}
+        if v.get("verdict") == "accept" and v.get("rule") == cell_rule(key) and v.get("symbols"):
             out[group] = list(v["symbols"])
     return out
 
@@ -183,10 +184,13 @@ def live_blockers(book) -> list[str]:
         out.append("ENABLE_FUTURES=false — свопы выключены")
     if str(getattr(settings, "active_exchange", "okx") or "").lower() != "okx":
         out.append("live Дончиана сделан и проверен только для OKX")
-    if book.exit_kind != "channel":
+    kinds = {book.exit_kind}
+    if hasattr(book, "exit_kind_for"):
+        kinds |= {book.exit_kind_for(g) for g in ("base", "ext")}
+    for kind in sorted(k for k in kinds if k != "channel"):
         # (#donchian-exits-2026-12-11) цель, половина и трейлинг живут в тике
         # книги; на бирже их пока нет — в live такая книга не идёт
-        out.append(f"выход {book.exit_kind} в live пока не поддержан — только бумага и dry_run")
+        out.append(f"выход {kind} в live пока не поддержан — только бумага и dry_run")
     if not validated_groups(book):
         out.append(f"нет ячейки с вердиктом accept — запусти /analytics/donchian-tf-test?tf={book.tf}"
                    f"&refresh=true")
