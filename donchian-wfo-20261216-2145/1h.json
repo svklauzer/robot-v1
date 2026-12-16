@@ -1,0 +1,154 @@
+{
+    "status":  "done",
+    "tf":  "1h",
+    "table":  [
+                  {
+                      "group":  "base",
+                      "verdict":  "reject",
+                      "selected_now":  "n55.channel.ema200.adx20.chop40",
+                      "selected_in_sample_r":  0.213,
+                      "oos_n":  1776,
+                      "oos_rule_r":  0.149,
+                      "oos_control_r":  -0.01,
+                      "rule_halves":  [
+                                          0.139,
+                                          0.159
+                                      ],
+                      "edge_halves":  [
+                                          0.213,
+                                          0.107
+                                      ],
+                      "symbols_positive":  "12/15",
+                      "per_fold":  "n10.channel.ema200.adx20.chop40 â n55.channel.ema200.adx20.chop40 â n55.channel.ema200.adx20.chop40",
+                      "ref_rule_0712":  "reject",
+                      "ref_video":  "reject"
+                  },
+                  {
+                      "group":  "ext",
+                      "verdict":  "reject",
+                      "selected_now":  "n55.channel.ema200.adx20.chop40",
+                      "selected_in_sample_r":  0.0921,
+                      "oos_n":  2815,
+                      "oos_rule_r":  0.045,
+                      "oos_control_r":  -0.019,
+                      "rule_halves":  [
+                                          0.18,
+                                          -0.089
+                                      ],
+                      "edge_halves":  [
+                                          0.168,
+                                          -0.034
+                                      ],
+                      "symbols_positive":  "10/19",
+                      "per_fold":  "n20.channel.ema200.adx20.chop40 â n20.channel.ema200.adx20.chop40 â n20.channel.ema200.adx20.chop40",
+                      "ref_rule_0712":  "reject",
+                      "ref_video":  "reject"
+                  }
+              ],
+    "errors":  {
+                   "TON/USDT":  "okx does not have market symbol TON/USDT"
+               },
+    "finished_at":  1797440554.1087983,
+    "applied":  true,
+    "params_now":  {
+                       "base":  "n55.channel.ema200.adx20.chop40",
+                       "ext":  "n55.channel.ema200.adx20.chop40"
+                   },
+    "grid":  "wfo-2026-12-16:n10/20/55:channel,trail2/3/4:ema0/50/200:adx0/20:chop0/40:folds4",
+    "per_fold":  {
+                     "base":  [
+                                  {
+                                      "fold":  2,
+                                      "from":  "2025-06-16",
+                                      "to":  "2025-12-15",
+                                      "selected":  "n10.channel.ema200.adx20.chop40",
+                                      "in_sample":  {
+                                                        "n":  521,
+                                                        "avg_r":  0.3225
+                                                    },
+                                      "oos":  {
+                                                  "n":  725,
+                                                  "avg_r":  0.0161,
+                                                  "control_avg_r":  -0.0599
+                                              }
+                                  },
+                                  {
+                                      "fold":  3,
+                                      "from":  "2025-12-15",
+                                      "to":  "2026-06-15",
+                                      "selected":  "n55.channel.ema200.adx20.chop40",
+                                      "in_sample":  {
+                                                        "n":  864,
+                                                        "avg_r":  0.1777
+                                                    },
+                                      "oos":  {
+                                                  "n":  504,
+                                                  "avg_r":  0.2693,
+                                                  "control_avg_r":  0.0722
+                                              }
+                                  },
+                                  {
+                                      "fold":  4,
+                                      "from":  "2026-06-15",
+                                      "to":  "2026-12-17",
+                                      "selected":  "n55.channel.ema200.adx20.chop40",
+                                      "in_sample":  {
+                                                        "n":  1367,
+                                                        "avg_r":  0.2105
+                                                    },
+                                      "oos":  {
+                                                  "n":  547,
+                                                  "avg_r":  0.2142,
+                                                  "control_avg_r":  -0.0191
+                                              }
+                                  }
+                              ],
+                     "ext":  [
+                                 {
+                                     "fold":  2,
+                                     "from":  "2025-06-16",
+                                     "to":  "2025-12-15",
+                                     "selected":  "n20.channel.ema200.adx20.chop40",
+                                     "in_sample":  {
+                                                       "n":  851,
+                                                       "avg_r":  0.1563
+                                                   },
+                                     "oos":  {
+                                                 "n":  973,
+                                                 "avg_r":  0.1663,
+                                                 "control_avg_r":  0.0618
+                                             }
+                                 },
+                                 {
+                                     "fold":  3,
+                                     "from":  "2025-12-15",
+                                     "to":  "2026-06-15",
+                                     "selected":  "n20.channel.ema200.adx20.chop40",
+                                     "in_sample":  {
+                                                       "n":  1817,
+                                                       "avg_r":  0.1619
+                                                   },
+                                     "oos":  {
+                                                 "n":  955,
+                                                 "avg_r":  -0.017,
+                                                 "control_avg_r":  -0.0527
+                                             }
+                                 },
+                                 {
+                                     "fold":  4,
+                                     "from":  "2026-06-15",
+                                     "to":  "2026-12-17",
+                                     "selected":  "n20.channel.ema200.adx20.chop40",
+                                     "in_sample":  {
+                                                       "n":  2773,
+                                                       "avg_r":  0.0938
+                                                   },
+                                     "oos":  {
+                                                 "n":  887,
+                                                 "avg_r":  -0.0207,
+                                                 "control_avg_r":  -0.0723
+                                             }
+                                 }
+                             ]
+                 }
+}
