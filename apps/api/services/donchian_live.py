@@ -51,7 +51,9 @@
 
 Стоп — на бирже, на уровне стопа книги (условный рыночный): исполнение
 повторяет бэктест в ту же минуту, а не при проверке свечей раз в 5 минут.
-Свечная проверка остаётся страховкой. Ордера Дончиана помечены
+Свечная проверка остаётся страховкой. (#donchian-atrail-2026-12-16) Выход
+стопом за ценой (трейлинг, ступенчатый с безубытком) в live разрешён: книга
+подтянула стоп — update_live_stop ставит новый стоп на бирже и снимает старый. Ордера Дончиана помечены
 (purpose dch…): сверка направленного контура их узнаёт и не считает сиротами.
 """
 from __future__ import annotations
@@ -116,19 +118,30 @@ def live_timeframes() -> list[str]:
     return [tf for tf in active_timeframes() if configured_mode(tf) != "paper"]
 
 
-def _accepted(book) -> dict[str, list[str]]:
-    """Группа → символы, на которых вариант книги прошёл проверку с теми же
-    параметрами правила. Запись без списка символов (формат до вечера 10.12)
-    не считается: неизвестно, на чём она измерена."""
+def _accepted_cells(book) -> dict[tuple[str, str], list[str]]:
+    """(группа, сторона) → символы, на которых ячейка, которой торгует эта
+    сторона, прошла проверку с теми же параметрами правила. Сторона на
+    настройках подбора — ячейка wfo_long / wfo_short (#donchian-wfo-2026-12-16),
+    иначе — вариант книги (правило 07.12, обе стороны одной ячейкой). Запись без
+    списка символов (формат до вечера 10.12) не считается: неизвестно, на чём
+    она измерена."""
     from services.donchian_engine import cell_rule
 
-    out: dict[str, list[str]] = {}
+    out: dict[tuple[str, str], list[str]] = {}
     for group, by_variant in (book.validation or {}).items():
-        # (#donchian-wfo-2026-12-16) группа на настройках подбора — ячейка "wfo"
-        key = book.cell_key_for(group) if hasattr(book, "cell_key_for") else book.cell_key
-        v = (by_variant or {}).get(key) or {}
-        if v.get("verdict") == "accept" and v.get("rule") == cell_rule(key) and v.get("symbols"):
-            out[group] = list(v["symbols"])
+        for side in ("long", "short"):
+            key = book.cell_key_for(group, side) if hasattr(book, "cell_key_for") else book.cell_key
+            v = (by_variant or {}).get(key) or {}
+            if v.get("verdict") == "accept" and v.get("rule") == cell_rule(key) and v.get("symbols"):
+                out[(group, side)] = list(v["symbols"])
+    return out
+
+
+def _accepted(book) -> dict[str, list[str]]:
+    """Группа → символы, у которых хотя бы одна сторона прошла проверку."""
+    out: dict[str, list[str]] = {}
+    for (group, _side), syms in _accepted_cells(book).items():
+        out[group] = sorted(set(out.get(group, [])) | set(syms))
     return out
 
 
@@ -136,10 +149,12 @@ def validated_groups(book) -> list[str]:
     return sorted(_accepted(book))
 
 
-def cell_validated(book, symbol: str) -> bool:
+def cell_validated(book, symbol: str, side: str | None = None) -> bool:
     from services.donchian_engine import _group
 
-    return symbol in (_accepted(book).get(_group(symbol)) or [])
+    cells = _accepted_cells(book)
+    group = _group(symbol)
+    return any(symbol in (cells.get((group, sd)) or []) for sd in ((side,) if side else ("long", "short")))
 
 
 def _dry_run_evidence(book) -> dict:
@@ -184,12 +199,15 @@ def live_blockers(book) -> list[str]:
         out.append("ENABLE_FUTURES=false — свопы выключены")
     if str(getattr(settings, "active_exchange", "okx") or "").lower() != "okx":
         out.append("live Дончиана сделан и проверен только для OKX")
+    from services.donchian_engine import live_exit_ok
+
     kinds = {book.exit_kind}
     if hasattr(book, "exit_kind_for"):
-        kinds |= {book.exit_kind_for(g) for g in ("base", "ext")}
-    for kind in sorted(k for k in kinds if k != "channel"):
-        # (#donchian-exits-2026-12-11) цель, половина и трейлинг живут в тике
-        # книги; на бирже их пока нет — в live такая книга не идёт
+        kinds |= {book.exit_kind_for(g, sd) for g in ("base", "ext") for sd in ("long", "short")}
+    for kind in sorted(k for k in kinds if not live_exit_ok(k)):
+        # (#donchian-exits-2026-12-11) цель и частичная фиксация живут в тике
+        # книги; на бирже их нет — в live такая книга не идёт. Стоп за ценой
+        # (трейлинг, ступенчатый) переставляется на бирже — разрешён (16.12).
         out.append(f"выход {kind} в live пока не поддержан — только бумага и dry_run")
     if not validated_groups(book):
         out.append(f"нет ячейки с вердиктом accept — запусти /analytics/donchian-tf-test?tf={book.tf}"
@@ -209,10 +227,11 @@ def live_blockers(book) -> list[str]:
     return out
 
 
-def entry_mode(book, symbol: str) -> str:
-    """Режим новой позиции по символу."""
+def entry_mode(book, symbol: str, side: str | None = None) -> str:
+    """Режим новой позиции по символу (и стороне: у сторон могут быть разные
+    ячейки проверки — настройки подбора)."""
     mode = configured_mode(book.tf)
-    if mode == "paper" or not cell_validated(book, symbol):
+    if mode == "paper" or not cell_validated(book, symbol, side):
         return "paper"
     if mode == "dry_run":
         return "dry_run"
@@ -638,6 +657,46 @@ def execute_close(book, p: dict, ref_price: float, reason: str) -> dict:
     return {"ok": True, "exit": px, "model_exit": ref_price, "fee": fee, "source": "market"}
 
 
+def update_live_stop(book, p: dict, new_stop: float) -> bool:
+    """(#donchian-atrail-2026-12-16) Книга подтянула стоп (безубыток или
+    трейлинг). live: новый условный стоп на бирже, затем снять старый — сначала
+    ставим, чтобы позиция ни на миг не осталась без стопа; старый не снялся —
+    в stale_stops, housekeeping повторит; новый не встал — на бирже остаётся
+    прежний, а свечная проверка закроет по стопу книги (страховка). Сдвиг
+    меньше DONCHIAN_LIVE_STOP_MIN_MOVE_PCT от стоящего на бирже — биржу не
+    трогаем (у 5m/15m стопы проверяются каждую минуту). dry_run — только счёт
+    перестановок: путь ордера проверен при входе, а строки доказательств
+    dry_run (последние 50) не должны вытесняться перестановками."""
+    mode = str(p.get("mode") or "paper")
+    if mode == "paper":
+        return False
+    sym = p["symbol"]
+    xsym = p.get("swap_symbol") or swap_symbol(sym)
+    if mode == "dry_run":
+        ls = book.live_state
+        ls["dry_run_stop_moves"] = int(ls.get("dry_run_stop_moves") or 0) + 1
+        ls["dry_run_last_stop_move"] = {"symbol": sym, "side": p["side"], "stop": float(new_stop), "at": _now_iso()}
+        return True
+    old = float(p.get("stop_trigger") or 0.0)
+    min_move = float(_cfg("DONCHIAN_LIVE_STOP_MIN_MOVE_PCT", 0.05) or 0.0) / 100.0
+    if old > 0 and abs(float(new_stop) - old) / old < min_move:
+        return False
+    ex = _executor()
+    mm = p.get("margin_mode") or margin_mode()
+    before = dict(p)
+    st = _place_stop(ex, xsym, p["side"], float(p["qty"]), float(new_stop), mm)
+    if not st.get("ok"):
+        log_event(logger, logging.WARNING, "donchian_live_stop_trail_failed", tf=book.tf, symbol=xsym,
+                  side=p["side"], stop=float(new_stop), error=st.get("error"))
+        return False
+    _cancel_stop(book, ex, xsym, before)
+    p.update({"stop_order_id": st.get("order_id"), "stop_client_id": st.get("client_order_id"),
+              "stop_trigger": st.get("trigger")})
+    log_event(logger, logging.INFO, "donchian_live_stop_trailed", tf=book.tf, symbol=xsym, side=p["side"],
+              stop=st.get("trigger"), previous=old or None)
+    return True
+
+
 def on_stop_hit(book, sym: str, model_px: float) -> dict | None:
     """Свечи коснулись стопа live-позиции. Биржевой стоп сработал — цена его
     исполнения; позиция ещё на бирже — рыночный выход (страховка)."""
@@ -756,6 +815,8 @@ def status(book, prices: dict | None = None, with_capital: bool = False) -> dict
         "go_live_blockers": blockers,
         "validated_groups": validated_groups(book),
         "validated_symbols": _accepted(book),
+        "validated_cells": {f"{g}:{sd}": syms for (g, sd), syms in _accepted_cells(book).items()},
+        "dry_run_stop_moves": ls.get("dry_run_stop_moves") or 0,
         "dry_run_evidence": _dry_run_evidence(book),
         "halt": ls.get("halt"),
         "order_failures": ls.get("order_failures") or 0,

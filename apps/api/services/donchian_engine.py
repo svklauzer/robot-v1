@@ -24,8 +24,17 @@ ENTRY_N прошлых баров → вход по первому тику по
 замера: tp2r — цель +2R целиком; half1r_be — половина на +1R, остаток в
 безубытке и по каналу; chandelier3 — трейлинг 3 ATR от экстремума вместо
 канала. Книга берёт выход из DONCHIAN_EXITS; позиция живёт с тем выходом, с
-каким открыта. Выход не по каналу — только бумага и dry_run: в live такой
-книги нет, пока вариант не прошёл проверку и стоп/цель не умеют жить на бирже.
+каким открыта. Цель и частичная фиксация — только бумага и dry_run: в live их
+нет, на бирже они не живут.
+
+Подбор настроек (#donchian-wfo-2026-12-16, services/donchian_wfo.py): у лонга
+и шорта группы — свои канал, фильтры и выход, выбранные walk-forward; книга
+торгует ими, если таймфрейм в DONCHIAN_WFO_APPLY (выше бумаги — при accept
+стороны). Ступенчатый трейлинг (#donchian-atrail-2026-12-16): стоп 2 ATR,
+безубыток с запасом на издержки, трейлинг с порога, сужение с +3R; стоп за
+ценой разрешён и в live — стоп на бирже переставляется (donchian_live.
+update_live_stop). Позиция на символ одна: сигнал другой стороны, пока
+позиция открыта, пропускается (в подборе стороны считаются независимо).
 
 Книга на таймфрейм — свой капитал, позиции, история и строка grid_state:
 1d — id=3 (как до 10.12), остальные — ROW_IDS. Бумага — книги из
@@ -90,10 +99,24 @@ LIQUID_HOURS_UTC = (12, 21)
 # порога (0 — фильтр выключен). Правило 07.12 и правило из видео владельца
 # 16.12 — две клетки сетки. Книга торгует выбранной клеткой, когда подбор для
 # её таймфрейма включён (DONCHIAN_WFO_APPLY); выше бумаги — только при accept.
-WFO_GRID = {"n": (10, 20, 55), "exit": ("channel", "trail2", "trail3", "trail4"),
+#
+# (#donchian-atrail-2026-12-16, черновик владельца 16.12) Ступенчатый трейлинг
+# вместо trail2/3/4, который подтягивал стоп с первого бара: стоп 2 ATR от
+# входа стоит, пока цена не прошла +be R; тогда стоп — в безубыток с запасом на
+# круг издержек; с +act R — трейлинг k ATR входа от экстремума; с +TIGHTEN_R —
+# k сужается до tight. Пробой канала входа в обратную сторону — выход и
+# разворот. Имя atB_A_K_T, числа ×10 (точка — разделитель полей клетки):
+# at10_20_20_10 — безубыток +1.0R, трейлинг 2.0 ATR с +2.0R, 1.0 ATR с +3R.
+# Стороны подбираются раздельно (WFO_SIDES): у лонга и шорта свои клетки и
+# свои вердикты — убыточные шорты не топят лонги и наоборот.
+TIGHTEN_R = 3.0
+ATRAIL_EXITS = ("at10_15_15_08", "at10_20_20_10", "at15_25_25_12")
+WFO_GRID = {"n": (10, 20, 55), "exit": ("channel",) + ATRAIL_EXITS,
             "ema": (0, 50, 200), "adx": (0, 20), "chop": (0, 40)}
+WFO_SIDES = ("long", "short")
 WFO_FOLDS = 4
-WFO_GRID_ID = "wfo-2026-12-16:n10/20/55:channel,trail2/3/4:ema0/50/200:adx0/20:chop0/40:folds4"
+WFO_GRID_ID = ("wfo-2026-12-16b:n10/20/55:channel,at10_15_15_08,at10_20_20_10,at15_25_25_12:"
+               "ema0/50/200:adx0/20:chop0/40:folds4:sides")
 EXIT_N_OF = {10: 5, 20: 10, 30: 15, 55: 20}
 ADX_N = 14
 CHOP_N = 14
@@ -192,6 +215,8 @@ def cell_rule(key: str) -> dict:
     каналу — только правило, как в вердиктах до 11.12. У подбора (wfo) — сетка:
     вердикт относится к процедуре подбора с этой сеткой."""
     rule = rule_params()
+    if key in ("wfo_long", "wfo_short"):
+        return {**rule, "wfo": WFO_GRID_ID, "side": key[4:]}
     if key == "wfo":
         return {**rule, "wfo": WFO_GRID_ID}
     for part in str(key or "").split("+")[1:]:
@@ -213,7 +238,7 @@ def parse_params(key) -> dict | None:
         return None
     if not (n.startswith("n") and e.startswith("ema") and a.startswith("adx") and c.startswith("chop")):
         return None
-    if p["n"] < 2 or (ex != "channel" and trail_mult(ex) is None):
+    if p["n"] < 2 or not (ex == "channel" or is_trailing_exit(ex)):
         return None
     return p
 
@@ -227,6 +252,34 @@ def trail_mult(exit_kind) -> float | None:
     if k.startswith("trail") and k[5:].isdigit() and int(k[5:]) > 0:
         return float(k[5:])
     return None
+
+
+def parse_atrail(exit_kind) -> dict | None:
+    """Ступенчатый трейлинг atB_A_K_T (числа ×10) → его числа; иначе None."""
+    k = str(exit_kind or "")
+    if not k.startswith("at"):
+        return None
+    parts = k[2:].split("_")
+    if len(parts) != 4 or not all(x.isdigit() for x in parts):
+        return None
+    be, act, kk, tight = (int(x) / 10.0 for x in parts)
+    if act <= 0 or kk <= 0 or tight <= 0:
+        return None
+    return {"be_r": be, "act_r": act, "k": kk, "tight_k": tight, "tight_r": TIGHTEN_R}
+
+
+def is_trailing_exit(exit_kind) -> bool:
+    """Выход стопом за ценой (трейлинг k ATR, chandelier3, ступенчатый) — у
+    таких канал не выход, пробой в обратную сторону — разворот."""
+    return trail_mult(exit_kind) is not None or parse_atrail(exit_kind) is not None
+
+
+def live_exit_ok(exit_kind) -> bool:
+    """Выход, который умеет live: канал или стоп за ценой (стоп на бирже
+    переставляется, donchian_live.update_live_stop). Цель и частичная фиксация
+    живут только в тике книги — в live их нет."""
+    k = str(exit_kind or "channel")
+    return k == "channel" or is_trailing_exit(k)
 
 
 def exit_n_of(n: int) -> int:
@@ -474,18 +527,18 @@ class DonchianBook:
     def wfo_applied(self) -> bool:
         return self.tf in _split(_cfg("DONCHIAN_WFO_APPLY", ""))
 
-    def params_for(self, group: str) -> dict | None:
-        """Настройки подбора для группы монет (#donchian-wfo-2026-12-16): книга
-        торгует ими, когда подбор включён для её таймфрейма (DONCHIAN_WFO_APPLY).
-        Где таймфрейм настроен выше бумаги (dry_run/live) — только при accept
-        подбора и выходе по каналу (трейлинг на бирже не живёт): иначе принятое
-        правило 07.12 и его путь к деньгам не меняются."""
-        return self._params_and_reason(group)[0]
+    def params_for(self, group: str, side: str) -> dict | None:
+        """Настройки подбора для группы монет и стороны (#donchian-wfo-2026-12-16,
+        стороны раздельно — 16.12 вечер): книга торгует ими, когда подбор включён
+        для её таймфрейма (DONCHIAN_WFO_APPLY). Где таймфрейм настроен выше
+        бумаги (dry_run/live) — только при accept подбора этой стороны и выходе,
+        который умеет live; иначе — правило 07.12 и его вердикт."""
+        return self._params_and_reason(group, side)[0]
 
-    def params_reason(self, group: str) -> str:
-        return self._params_and_reason(group)[1]
+    def params_reason(self, group: str, side: str) -> str:
+        return self._params_and_reason(group, side)[1]
 
-    def _params_and_reason(self, group: str) -> tuple[dict | None, str]:
+    def _params_and_reason(self, group: str, side: str) -> tuple[dict | None, str]:
         if not self.wfo_applied():
             return None, f"подбор не включён для {self.tf} (DONCHIAN_WFO_APPLY)"
         w = (self.wfo or {}).get(group) or {}
@@ -493,25 +546,27 @@ class DonchianBook:
             return None, f"подбора ещё не было — /analytics/donchian-wfo?tf={self.tf}&refresh=true"
         if w.get("grid") != WFO_GRID_ID:
             return None, "сетка подбора изменилась — нужен новый прогон"
-        p = parse_params(w.get("selected"))
+        ws = ((w.get("sides") or {}).get(side)) or {}
+        p = parse_params(ws.get("selected"))
         if p is None:
             return None, "подбор не нашёл клетки с достаточным числом сделок"
         from services import donchian_live as dl
 
         if dl.configured_mode(self.tf) != "paper":
-            if w.get("verdict") != "accept":
+            if ws.get("verdict") != "accept":
                 return None, (f"{self.tf} настроен выше бумаги — нужен accept подбора "
-                              f"(сейчас {w.get('verdict') or '—'}), торгуется правило 07.12")
-            if p["exit"] != "channel":
+                              f"(сейчас {ws.get('verdict') or '—'}), торгуется правило 07.12")
+            if not live_exit_ok(p["exit"]):
                 return None, (f"accept, но выход {p['exit']} в live не поддержан — "
                               f"торгуется правило 07.12")
         return p, "торгуются настройки подбора"
 
-    def cell_key_for(self, group: str) -> str:
-        return "wfo" if self.params_for(group) else self.cell_key
+    def cell_key_for(self, group: str, side: str) -> str:
+        """Ячейка проверки, по вердикту которой сторона группы идёт выше бумаги."""
+        return f"wfo_{side}" if self.params_for(group, side) else self.cell_key
 
-    def exit_kind_for(self, group: str) -> str:
-        p = self.params_for(group)
+    def exit_kind_for(self, group: str, side: str) -> str:
+        p = self.params_for(group, side)
         return p["exit"] if p else self.exit_kind
 
     # ── персист ─────────────────────────────────────────────────────────────
@@ -591,9 +646,10 @@ class DonchianBook:
         base = int(_cfg("DONCHIAN_ENTRY_N", 20)) + int(_cfg("DONCHIAN_ATR_N", 20)) + 10
         need = max(base, variant_bars_needed(self.variant))
         for g in ("base", "ext"):
-            p = self.params_for(g)
-            if p:
-                need = max(need, params_bars_needed(p))
+            for sd in WFO_SIDES:
+                p = self.params_for(g, sd)
+                if p:
+                    need = max(need, params_bars_needed(p))
         # позиции живут со своим каналом — его должно хватать и после смены настроек
         for pos in self.positions.values():
             need = max(need, int(pos.get("n") or 0) + 10, int(pos.get("exit_n") or 0) + 10)
@@ -666,7 +722,7 @@ class DonchianBook:
         skipped и в доказательствах dry_run."""
         from services import donchian_live as dl
 
-        mode = dl.entry_mode(self, symbol)
+        mode = dl.entry_mode(self, symbol, side)
         pos = self._try_open(symbol, side, price, atr_val, bar_ts, prices, now_ms, mode, params)
         if pos is None and mode != "paper":
             pos = self._try_open(symbol, side, price, atr_val, bar_ts, prices, now_ms, "paper", params)
@@ -684,8 +740,9 @@ class DonchianBook:
 
         risk_pct = float(_cfg("DONCHIAN_RISK_PCT", 1.0)) / 100.0
         exit_kind = params["exit"] if params else self.exit_kind
-        k_trail = trail_mult(exit_kind) if params else None
-        # трейлинг k ATR из подбора: стоп от входа тоже k ATR (как в бэктесте сетки)
+        k_trail = trail_mult(exit_kind) if params and parse_atrail(exit_kind) is None else None
+        # трейлинг k ATR из подбора: стоп от входа тоже k ATR (как в бэктесте
+        # сетки); у ступенчатого и канала — DONCHIAN_STOP_ATR
         stop_dist = (k_trail if k_trail is not None else float(_cfg("DONCHIAN_STOP_ATR", 2.0))) * atr_val
         if stop_dist <= 0 or price <= 0:
             return None
@@ -713,7 +770,7 @@ class DonchianBook:
                "stop_pct": round(stop_dist / price * 100, 4), "stop_dist": stop_dist,
                "funding_usd": 0.0, "mark": price, "group": _group(symbol),
                "mode": mode, "tf": self.tf, "variant": "wfo" if params else self.variant, "ref_entry": price,
-               "exit_kind": exit_kind if mode != "live" else "channel",
+               "exit_kind": exit_kind if (mode != "live" or live_exit_ok(exit_kind)) else "channel",
                # канал позиции: выход и разворот считаются по нему и после смены настроек
                "n": int(params["n"]) if params else int(_cfg("DONCHIAN_ENTRY_N", 20)),
                "exit_n": exit_n_of(params["n"]) if params else int(_cfg("DONCHIAN_EXIT_N", 10)),
@@ -745,9 +802,40 @@ class DonchianBook:
             p["tp"] = p["entry"] + sign * TP_R * dist
         elif kind == "half1r_be":
             p["p1"] = p["entry"] + sign * PARTIAL_R * dist
+        elif parse_atrail(kind) is not None:
+            p["extreme"] = p["entry"]
+            p["atrail"] = parse_atrail(kind)
+            p["be_done"] = False
+            p["trail_active"] = False
         elif trail_mult(kind) is not None:
             p["extreme"] = p["entry"]
             p["trail_dist"] = trail_mult(kind) * float(p.get("atr") or dist / 2.0)
+
+    def _step_atrail(self, p: dict, h: float, l: float) -> None:
+        """Ступенчатый трейлинг по свече: экстремум, безубыток с запасом на
+        издержки на +be R, трейлинг k ATR входа с +act R, сужение до tight с
+        +TIGHTEN_R. Стоп только подтягивается. Та же механика по барам — в
+        donchian_wfo.SymbolData._simulate."""
+        cfg = p["atrail"]
+        long_ = p["side"] == "long"
+        sign = 1.0 if long_ else -1.0
+        dist = float(p.get("stop_dist") or abs(p["entry"] - p["stop"]))
+        atr_val = float(p.get("atr") or dist / 2.0)
+        ext = float(p.get("extreme") or p["entry"])
+        p["extreme"] = max(ext, h) if long_ else min(ext, l)
+        max_r = (p["extreme"] - p["entry"]) * sign / dist if dist > 0 else 0.0
+        new = p["stop"]
+        if cfg.get("be_r", 0) > 0 and not p.get("be_done") and max_r >= cfg["be_r"]:
+            be = p["entry"] + sign * p["entry"] * self._cost_pct(p["symbol"]) / 100.0
+            new = max(new, be) if long_ else min(new, be)
+            p["be_done"] = True
+        if max_r >= cfg["act_r"]:
+            p["trail_active"] = True
+            k = cfg["tight_k"] if max_r >= cfg.get("tight_r", TIGHTEN_R) else cfg["k"]
+            tr = p["extreme"] - sign * k * atr_val
+            new = max(new, tr) if long_ else min(new, tr)
+        if (new > p["stop"]) if long_ else (new < p["stop"]):
+            p["stop"], p["trailed"] = new, True
 
     def _take_partial(self, symbol: str, px: float) -> dict:
         """half1r_be: половина позиции закрывается на +1R, стоп остатка — в
@@ -890,6 +978,7 @@ class DonchianBook:
                         out["closed"].append(rec)
                     continue
                 since = int(p.get("stop_checked_ms") or 0) or (now_ms - 2 * bar)
+                stop0 = p["stop"]
                 bars = self._mkt().ohlcv_since(sym, tf, since, 300) or []
                 for b in bars:
                     if int(b[0]) < since or int(b[0]) + bar > now_ms:
@@ -904,8 +993,13 @@ class DonchianBook:
                         # Live: стоп стоит на бирже. Касание по свечам — повод
                         # сверить: биржевой сработал → цена его исполнения;
                         # позиция ещё жива → рыночный выход (страховка).
-                        reason = "stop_be" if p.get("partial") and p["stop"] == p["entry"] else (
-                            "trail_stop" if trail_mult(p.get("exit_kind")) is not None and p.get("trailed") else "stop")
+                        if p.get("atrail"):
+                            reason = "trail_stop" if p.get("trail_active") else (
+                                "stop_be" if p.get("be_done") else "stop")
+                        else:
+                            reason = "stop_be" if p.get("partial") and p["stop"] == p["entry"] else (
+                                "trail_stop" if trail_mult(p.get("exit_kind")) is not None and p.get("trailed")
+                                else "stop")
                         rec = dl.on_stop_hit(self, sym, px) if self._mode(p) == "live" else self._close(sym, px, reason)
                         if rec:
                             out["closed"].append(rec)
@@ -923,12 +1017,18 @@ class DonchianBook:
                     if p1 is not None and ((h >= p1) if long_ else (l <= p1)):
                         self._take_partial(sym, max(o, p1) if long_ else min(o, p1))
                         out.setdefault("partials", []).append({"symbol": sym, "px": p["partial"]["px"]})
-                    if trail_mult(p.get("exit_kind")) is not None:
+                    if p.get("atrail"):
+                        self._step_atrail(p, h, l)
+                    elif trail_mult(p.get("exit_kind")) is not None:
                         p["extreme"] = max(float(p.get("extreme") or p["entry"]), h) if long_ else \
                             min(float(p.get("extreme") or p["entry"]), l)
                         trail = p["extreme"] - p["trail_dist"] if long_ else p["extreme"] + p["trail_dist"]
                         if (trail > p["stop"]) if long_ else (trail < p["stop"]):
                             p["stop"], p["trailed"] = trail, True
+                # стоп подтянулся (безубыток или трейлинг) — у live переставляем
+                # стоп на бирже, у dry_run учитываем; одной заявкой за проверку
+                if sym in self.positions and p["stop"] != stop0 and self._mode(p) != "paper":
+                    dl.update_live_stop(self, p, p["stop"])
             except Exception as exc:  # noqa: BLE001
                 out["errors"].append({"symbol": sym, "stage": "stop", "error": str(exc)[:200]})
         # сверка live-позиций с биржей: стоп сработал между проверками,
@@ -973,28 +1073,47 @@ class DonchianBook:
                     last_ts = int(bars[-1][0])
                     if self.last_bar.get(sym) == last_ts:
                         continue
-                    prm = self.params_for(_group(sym))
-                    s_entry_n = int(prm["n"]) if prm else entry_n
-                    s_exit_n = exit_n_of(prm["n"]) if prm else exit_n
-                    sig = daily_signal(bars, entry_n=s_entry_n, exit_n=s_exit_n, atr_n=atr_n)
+                    # (#donchian-wfo-2026-12-16) у сторон свои настройки подбора: канал
+                    # пробоя, фильтры и выход лонга и шорта могут различаться
+                    grp = _group(sym)
+                    prm = {sd: self.params_for(grp, sd) for sd in WFO_SIDES}
+                    n_of = {sd: int(prm[sd]["n"]) if prm[sd] else entry_n for sd in WFO_SIDES}
+                    x_of = {sd: exit_n_of(prm[sd]["n"]) if prm[sd] else exit_n for sd in WFO_SIDES}
+                    sig_l = daily_signal(bars, entry_n=n_of["long"], exit_n=x_of["long"], atr_n=atr_n)
+                    sig_s = sig_l if (n_of["short"], x_of["short"]) == (n_of["long"], x_of["long"]) else \
+                        daily_signal(bars, entry_n=n_of["short"], exit_n=x_of["short"], atr_n=atr_n)
                     self.last_bar[sym] = last_ts
                     out["bars"] += 1
-                    if not sig.get("ready"):
-                        continue
-                    if sig["breakout"] and prm is not None:
-                        sig["variant_pass"] = params_pass(prm, params_indicators(bars, prm), len(bars) - 1,
-                                                          sig["breakout"])
-                    elif sig["breakout"] and variant != "none":
+                    # пробой: лонг — по каналу лонга, шорт — по каналу шорта (оба
+                    # сразу невозможны: окна каналов делят последний бар)
+                    breakout = None
+                    if sig_l.get("ready") and sig_l["breakout"] == "long":
+                        breakout = "long"
+                    elif sig_s.get("ready") and sig_s["breakout"] == "short":
+                        breakout = "short"
+                    sig = sig_s if breakout == "short" else sig_l
+                    atr_val = sig.get("atr") if sig.get("ready") else None
+                    p_b = prm.get(breakout) if breakout else None
+                    variant_ok = None
+                    if breakout and p_b is not None:
+                        variant_ok = params_pass(p_b, params_indicators(bars, p_b), len(bars) - 1, breakout)
+                    elif breakout and variant != "none":
                         ind = variant_indicators(bars, variant)
-                        sig["variant_pass"] = variant_pass(
-                            variant, ind, bars, len(bars) - 1, sig["breakout"], self.tf_ms,
+                        variant_ok = variant_pass(
+                            variant, ind, bars, len(bars) - 1, breakout, self.tf_ms,
                             cost_pct=self._cost_pct(sym) if variant == "costcap" else None)
-                    self.watch[sym] = {k: sig.get(k) for k in ("bar_ts", "close", "breakout", "atr", "next_entry_high",
-                                                              "next_entry_low", "next_exit_high", "next_exit_low",
-                                                              "variant_pass")}
-                    self.watch[sym]["params"] = params_key(prm) if prm else None
+                    if sig_l.get("ready") or sig_s.get("ready"):
+                        base_sig = sig_l if sig_l.get("ready") else sig_s
+                        self.watch[sym] = {
+                            "bar_ts": base_sig.get("bar_ts"), "close": base_sig.get("close"), "breakout": breakout,
+                            "atr": base_sig.get("atr"),
+                            "next_entry_high": sig_l.get("next_entry_high"), "next_entry_low": sig_s.get("next_entry_low"),
+                            "next_exit_high": sig_s.get("next_exit_high"), "next_exit_low": sig_l.get("next_exit_low"),
+                            "variant_pass": variant_ok,
+                            "params": ({sd: params_key(prm[sd]) for sd in WFO_SIDES if prm[sd]}
+                                       if any(prm.values()) else None)}
                     pos = self.positions.get(sym)
-                    if pos is None and not (sig["breakout"] in _sides() and sig["atr"]):
+                    if pos is None and not (breakout in _sides() and atr_val):
                         continue                   # ни позиции, ни пробоя — цена не нужна
                     price = self._price(sym)
                     prices[sym] = price
@@ -1004,20 +1123,15 @@ class DonchianBook:
                         if pos.get("cost_r") is None and pos.get("stop_pct"):
                             # позиции, открытые до 11.12, — издержки в R задним числом
                             pos["cost_r"] = round(self._cost_pct(sym) / float(pos["stop_pct"]), 4)
-                        pn = int(pos.get("n") or entry_n)
-                        if trail_mult(pos.get("exit_kind")) is not None:
-                            # канал не выход: выходит трейлинг; пробой канала входа
-                            # позиции в обратную сторону — разворот (одна позиция на символ)
-                            opp = sig["breakout"] if pn == s_entry_n else last_breakout(bars, pn)
+                        # выход — по каналу самой позиции: настройки могли смениться
+                        if is_trailing_exit(pos.get("exit_kind")):
+                            # канал не выход: выходит стоп; пробой канала входа позиции
+                            # в обратную сторону — разворот (одна позиция на символ)
+                            opp = last_breakout(bars, int(pos.get("n") or entry_n))
                             exit_now = opp in ("long", "short") and opp != pos["side"]
                             reason = "reverse"
                         else:
-                            m = int(pos.get("exit_n") or exit_n)
-                            if m == s_exit_n:
-                                exit_now = (pos["side"] == "long" and sig["exit_long"]) or (
-                                    pos["side"] == "short" and sig["exit_short"])
-                            else:
-                                exit_now = channel_exit_now(bars, pos["side"], m)
+                            exit_now = channel_exit_now(bars, pos["side"], int(pos.get("exit_n") or exit_n))
                             reason = "channel_exit"
                         if exit_now:
                             rec = self._close(sym, price, reason)
@@ -1026,38 +1140,36 @@ class DonchianBook:
                                 continue
                             out["closed"].append(rec)
                             pos = None
-                        elif trail_mult(pos.get("exit_kind")) is None:
-                            # уровень выхода по каналу самой позиции (после смены
-                            # настроек он может отличаться от канала книги)
+                        elif not is_trailing_exit(pos.get("exit_kind")):
                             seg = bars[-int(pos.get("exit_n") or exit_n):]
                             pos["exit_level"] = (min(float(b[3]) for b in seg) if pos["side"] == "long"
                                                  else max(float(b[2]) for b in seg))
                     if pos is not None:
+                        continue                   # позиция на символ одна: сигнал другой стороны ждёт её выхода
+                    if not (self.auto and allow_entries and breakout in _sides() and atr_val):
                         continue
-                    if not (self.auto and allow_entries and sig["breakout"] in _sides() and sig["atr"]):
+                    if p_b is not None and not variant_ok:
+                        self._skip(sym, breakout, "filter_wfo", params=params_key(p_b))
+                        out["skipped"].append({"symbol": sym, "side": breakout, "reason": "filter_wfo"})
                         continue
-                    if prm is not None and not sig.get("variant_pass"):
-                        self._skip(sym, sig["breakout"], "filter_wfo", params=params_key(prm))
-                        out["skipped"].append({"symbol": sym, "side": sig["breakout"], "reason": "filter_wfo"})
-                        continue
-                    if prm is None and variant != "none" and not sig.get("variant_pass"):
-                        self._skip(sym, sig["breakout"], f"filter_{variant}")
-                        out["skipped"].append({"symbol": sym, "side": sig["breakout"], "reason": f"filter_{variant}"})
+                    if p_b is None and variant != "none" and not variant_ok:
+                        self._skip(sym, breakout, f"filter_{variant}")
+                        out["skipped"].append({"symbol": sym, "side": breakout, "reason": f"filter_{variant}"})
                         continue
                     # вход только вблизи открытия бара: после простоя/первого
                     # запуска вчерашний пробой не догоняем — бэктест входил по открытию
                     late_h = (now_ms - (last_ts + self.tf_ms)) / 3_600_000
                     if late_h > max_late_h:
-                        self._skip(sym, sig["breakout"], "late", late_hours=round(late_h, 2))
-                        out["skipped"].append({"symbol": sym, "side": sig["breakout"], "reason": "late"})
+                        self._skip(sym, breakout, "late", late_hours=round(late_h, 2))
+                        out["skipped"].append({"symbol": sym, "side": breakout, "reason": "late"})
                         continue
-                    opened = self._open(sym, sig["breakout"], price, float(sig["atr"]), last_ts, prices, now_ms,
-                                        params=prm)
+                    opened = self._open(sym, breakout, price, float(atr_val), last_ts, prices, now_ms,
+                                        params=p_b)
                     if opened:
                         out["opened"].append({k: opened.get(k) for k in ("symbol", "side", "entry", "stop",
                                                                           "notional", "mode")})
                     else:
-                        out["skipped"].append({"symbol": sym, "side": sig["breakout"],
+                        out["skipped"].append({"symbol": sym, "side": breakout,
                                                "reason": self.skipped[-1]["reason"] if self.skipped else None})
                 except Exception as exc:  # noqa: BLE001
                     self.bad_until[sym] = now_ms + self._pause_ms()
@@ -1098,18 +1210,26 @@ class DonchianBook:
             self._save()
 
     def record_wfo(self, group: str, result: dict) -> None:
-        """Итог подбора настроек по группе (donchian_wfo): сетка, выбор сейчас,
-        вердикт по сделкам вне выборки. Ими книга торгует по params_for. В
-        строку книги (пишется каждый тик) — только короткая сводка."""
-        keep = ("verdict", "checks", "oos", "selected", "selected_in_sample", "per_fold", "top", "folds")
-        refs = {name: {"cell": r.get("cell"),
-                       "verdict": {"verdict": (r.get("verdict") or {}).get("verdict"),
-                                   "checks": (r.get("verdict") or {}).get("checks")},
-                       "n": r.get("n"), "rule_r": r.get("rule_r"), "control_r": r.get("control_r")}
-                for name, r in (result.get("refs") or {}).items()}
+        """Итог подбора по группе (donchian_wfo): по каждой стороне — выбор
+        сейчас и вердикт по сделкам вне выборки; ими книга торгует по
+        params_for. В строку книги (пишется каждый тик) — только короткая сводка."""
+        keep = ("verdict", "checks", "oos", "selected", "selected_in_sample", "per_fold", "top")
+
+        def brief_v(v):
+            return {"verdict": (v or {}).get("verdict"), "checks": (v or {}).get("checks")}
+
+        sides = {sd: {k: (result.get("sides") or {}).get(sd, {}).get(k) for k in keep}
+                 for sd in WFO_SIDES if sd in (result.get("sides") or {})}
+        refs = {}
+        for name, r in (result.get("refs") or {}).items():
+            refs[name] = {"cell": r.get("cell")}
+            for part in ("both",) + WFO_SIDES:
+                x = r.get(part) or {}
+                refs[name][part] = {"verdict": brief_v(x.get("verdict")), "n": x.get("n"),
+                                    "rule_r": x.get("rule_r"), "control_r": x.get("control_r")}
         with _LOCK:
-            self.wfo[group] = {"grid": WFO_GRID_ID, "at": _now_iso(), "refs": refs,
-                               **{k: result.get(k) for k in keep if k in result}}
+            self.wfo[group] = {"grid": WFO_GRID_ID, "at": _now_iso(), "sides": sides, "refs": refs,
+                               "folds": result.get("folds"), "controls_per_trade": result.get("controls_per_trade")}
             self._save()
 
     # ── снимок ──────────────────────────────────────────────────────────────
@@ -1178,7 +1298,9 @@ class DonchianBook:
                             "stop_on_exchange": bool(p.get("stop_order_id")) if self._mode(p) == "live" else None,
                             "pending_exit": p.get("pending_exit"), "exit_kind": p.get("exit_kind") or "channel",
                             "tp": p.get("tp"), "p1": p.get("p1"), "partial": p.get("partial"),
-                            "params": p.get("params"), "n": p.get("n"), "exit_n": p.get("exit_n")})
+                            "params": p.get("params"), "n": p.get("n"), "exit_n": p.get("exit_n"),
+                            "atrail": p.get("atrail"), "be_done": p.get("be_done"),
+                            "trail_active": p.get("trail_active")})
             closed = self.history
             rs = [h["r"] for h in closed if h.get("r") is not None]
             paper_gross = sum(p["notional"] for p in self.positions.values() if self._mode(p) == "paper")
@@ -1211,11 +1333,10 @@ class DonchianBook:
                 "validation": self.validation,
                 # (#donchian-wfo-2026-12-16) настройки подбора по группам: чем торгует книга
                 "wfo_applied": self.wfo_applied(),
-                "params": {g: (params_key(self.params_for(g)) if self.params_for(g) else None)
-                           for g in ("base", "ext")},
-                "params_reason": {g: self.params_reason(g) for g in ("base", "ext")},
-                "wfo": {g: {k: w.get(k) for k in ("grid", "at", "selected", "selected_in_sample", "verdict",
-                                                  "oos", "per_fold", "top", "refs", "checks", "folds")}
+                "params": {g: {sd: (params_key(self.params_for(g, sd)) if self.params_for(g, sd) else None)
+                               for sd in WFO_SIDES} for g in ("base", "ext")},
+                "params_reason": {g: {sd: self.params_reason(g, sd) for sd in WFO_SIDES} for g in ("base", "ext")},
+                "wfo": {g: {k: w.get(k) for k in ("grid", "at", "sides", "refs", "folds", "controls_per_trade")}
                         for g, w in (self.wfo or {}).items()},
                 "live": dl.status(self, prices),
             }

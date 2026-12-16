@@ -521,13 +521,15 @@ def analytics_donchian_tf_test(tf: str = "1d", refresh: bool = False, compact: b
 @router.get("/donchian-wfo", dependencies=[Depends(require_owner_action)])
 def analytics_donchian_wfo(tf: str = "1d", refresh: bool = False, compact: bool = False):
     """(#donchian-wfo-2026-12-16) Подбор настроек Дончиана под таймфрейм tf
-    (1w, 1d, 4h, 1h, 15m, 5m): сетка канал × выход × EMA/ADX/Choppiness,
+    (1w, 1d, 4h, 1h, 15m, 5m): сетка канал × выход (канал или ступенчатый
+    трейлинг с безубытком) × EMA/ADX/Choppiness, лонг и шорт раздельно,
     walk-forward по 4 фолдам — настройки для фолда выбираются только по
-    прошлым сделкам, вердикт (donchian_universe) — по сделкам вне выборки
-    против случайного входа. Опорные клетки — правило 07.12 и правило из
-    видео 16.12. Итог пишется в книгу таймфрейма; книга торгует выбором, если
-    tf в DONCHIAN_WFO_APPLY (выше бумаги — только при accept). compact=true —
-    сводная таблица и фолды. В фоне; опрашивать без refresh."""
+    прошлым сделкам, вердикт (donchian_universe, пороги по ТФ) — по сделкам вне
+    выборки против случайного входа (несколько входов на сделку). Опорные
+    клетки — правило 07.12 и правило из видео 16.12. Итог пишется в книгу
+    таймфрейма; книга торгует выбором стороны, если tf в DONCHIAN_WFO_APPLY
+    (выше бумаги — только при accept стороны). compact=true — сводная таблица и
+    фолды. В фоне; опрашивать без refresh."""
     from services import donchian_wfo
 
     return donchian_wfo.start_or_get(str(tf or "").strip().lower(), refresh=refresh, compact=compact)

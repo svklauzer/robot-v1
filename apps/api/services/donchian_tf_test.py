@@ -423,8 +423,7 @@ def _worker(tf: str) -> None:
                     errors[f"record:{group}:{key}"] = str(exc)[:200]
         result = {"tf": tf, "table": table, "rule": E.rule_params(), "days": DAYS[tf], "verdicts": verdicts,
                   "errors": errors,
-                  "verdict_rule": {"min_symbols": U.MIN_SYMBOLS, "min_trades": U.MIN_TRADES,
-                                   "min_edge_r": U.MIN_EDGE_R, "min_positive_share": U.MIN_POSITIVE_SHARE},
+                  "verdict_rule": U.thresholds(tf),
                   "variants": [c[0] for c in cells_for(tf)], "finished_at": time.time()}
         with _LOCK:
             _RESULTS[tf] = result
@@ -469,22 +468,24 @@ def _start_or_get(tf: str, refresh: bool = False) -> dict:
         return {"status": "error", "error": f"таймфрейм {tf!r}: один из {list(E.TIMEFRAMES)}"}
     with _LOCK:
         st = dict(_STATE)
-        if st.get("status") == "running":
-            if st.get("tf") == tf:
-                return {"status": "computing", "tf": tf, "progress": st.get("progress"),
-                        "elapsed_sec": round(time.time() - float(st.get("started_at") or time.time()))}
-            return {"status": "busy", "running_tf": st.get("tf"), "progress": st.get("progress"),
-                    "note": "одновременно считается один таймфрейм — повтори после него"}
+        running_now = st.get("status") == "running"
+        if running_now and st.get("tf") == tf:
+            return {"status": "computing", "tf": tf, "progress": st.get("progress"),
+                    "elapsed_sec": round(time.time() - float(st.get("started_at") or time.time()))}
         if st.get("status") == "error" and not refresh and str(st.get("error") or "").startswith(f"{tf}:"):
             _STATE["status"] = "idle"
             return {"status": "error", "error": st.get("error"), "note": "повтори запрос — перезапуск"}
-        res = _RESULTS.get(tf)
-        if res and not refresh:
-            return {"status": "done", **res}
         if not refresh:
+            # (16.12) готовый итог отдаём и пока считается другой таймфрейм
+            res = _RESULTS.get(tf)
+            if res:
+                return {"status": "done", **res}
             stored = _stored(tf)
             if stored:
                 return {"status": "done", **stored}
+        if running_now:
+            return {"status": "busy", "running_tf": st.get("tf"), "progress": st.get("progress"),
+                    "note": "одновременно считается один таймфрейм — повтори после него"}
         from services import donchian_wfo
 
         if donchian_wfo.running():

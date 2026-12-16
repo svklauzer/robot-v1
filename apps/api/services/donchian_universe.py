@@ -33,6 +33,30 @@ MIN_TRADES = 150
 MIN_EDGE_R = 0.20
 MIN_POSITIVE_SHARE = 0.60
 
+# (#donchian-wfo-2026-12-16) Пороги по таймфрейму — решение владельца 16.12
+# (черновик, присланный после прогона подбора 16.12): +0.20R на сделку задан
+# для дневок 07.12; на внутридневных ТФ сделок в разы больше, а издержки —
+# большая доля R. ВАЖНО: пороги заданы ПОСЛЕ того, как владелец увидел
+# результаты прогона 16.12 (H1/H4/M15 — reject), поэтому вердикты по истории до
+# 16.12 с этими порогами — не независимое доказательство; для денег нужна
+# проверка на данных после 16.12. Порог D1 (+0.20R) не изменён.
+TF_THRESHOLDS = {
+    "5m": {"min_trades": 400, "min_edge_r": 0.06, "min_pos_share": 0.55},
+    "15m": {"min_trades": 300, "min_edge_r": 0.08, "min_pos_share": 0.55},
+    "1h": {"min_trades": 200, "min_edge_r": 0.12, "min_pos_share": 0.60},
+    "4h": {"min_trades": 150, "min_edge_r": 0.15, "min_pos_share": 0.60},
+    "1d": {"min_trades": 120, "min_edge_r": 0.20, "min_pos_share": 0.60},
+    "1w": {"min_trades": 60, "min_edge_r": 0.20, "min_pos_share": 0.60},
+}
+
+
+def thresholds(tf: str | None) -> dict:
+    """Пороги вердикта для таймфрейма (неизвестный — прежние общие)."""
+    cfg = TF_THRESHOLDS.get(str(tf or "1d"))
+    if cfg is None:
+        cfg = {"min_trades": MIN_TRADES, "min_edge_r": MIN_EDGE_R, "min_pos_share": MIN_POSITIVE_SHARE}
+    return {"min_symbols": MIN_SYMBOLS, **cfg}
+
 _STATE: dict = {"status": "idle"}
 _LOCK = threading.Lock()
 
@@ -45,14 +69,16 @@ def _symbols() -> list[str]:
 
 
 def verdict(result: dict) -> dict:
-    """Чистая функция: вердикт по сводке H.summarize/H._result."""
+    """Чистая функция: вердикт по сводке H.summarize/H._result. Пороги — по
+    таймфрейму сводки (result["tf"], TF_THRESHOLDS)."""
+    th = thresholds(result.get("tf"))
     g = (result.get("groups") or {}).get("both.channel") or {}
     rule_n = int((g.get("rule") or {}).get("n") or 0)
     n_sym = len(result.get("data_span") or {})
-    checks: dict = {"symbols": n_sym, "rule_trades": rule_n}
-    if n_sym < MIN_SYMBOLS or rule_n < MIN_TRADES:
+    checks: dict = {"symbols": n_sym, "rule_trades": rule_n, "thresholds": th}
+    if n_sym < th["min_symbols"] or rule_n < th["min_trades"]:
         return {"verdict": "insufficient", "checks": checks,
-                "note": f"нужно ≥{MIN_SYMBOLS} символов и ≥{MIN_TRADES} сделок"}
+                "note": f"нужно ≥{th['min_symbols']} символов и ≥{th['min_trades']} сделок"}
     edge = g.get("rule_minus_control_halves") or [None, None]
     halves = [(h or {}).get("avg_r") for h in (g.get("halves") or [{}, {}])]
     checks["rule_minus_control_halves"] = edge
@@ -70,9 +96,9 @@ def verdict(result: dict) -> dict:
         nb_ok &= ok
     checks["neighbors_above_control"] = nbs
     conds = {
-        "edge_both_halves": all(e is not None and e >= MIN_EDGE_R for e in edge),
+        "edge_both_halves": all(e is not None and e >= th["min_edge_r"] for e in edge),
         "rule_positive_both_halves": all(h is not None and h > 0 for h in halves),
-        "symbols_positive_share": share >= MIN_POSITIVE_SHARE,
+        "symbols_positive_share": share >= th["min_pos_share"],
         "neighbors": nb_ok and bool(nbs),
     }
     checks["conditions"] = conds
@@ -112,9 +138,7 @@ def _worker(days: float, symbols: list[str]) -> None:
         with _LOCK:
             _STATE.update({"status": "done", "finished_at": time.time(),
                            "result": {"verdict": verdict(res), "summary": res, "errors": errors,
-                                      "rule": {"min_symbols": MIN_SYMBOLS, "min_trades": MIN_TRADES,
-                                               "min_edge_r": MIN_EDGE_R,
-                                               "min_positive_share": MIN_POSITIVE_SHARE}}})
+                                      "rule": thresholds("1d")}})
     except Exception as exc:  # noqa: BLE001
         with _LOCK:
             _STATE.update({"status": "error", "error": str(exc)[:500]})

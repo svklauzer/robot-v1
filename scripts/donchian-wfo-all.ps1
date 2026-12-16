@@ -10,7 +10,8 @@
 # D1 выше бумаги — только при accept). Здесь — сводка на экране и полный JSON
 # сервера по каждому ТФ в папке donchian-wfo-<дата-время>.
 # 16.12: ответ читается как UTF-8 — PowerShell 5.1 читал его как Latin-1, и
-# русские строки сервера превращались в «Ð¿Ð¾Ð´Ð±Ð¾Ñ».
+# русские строки сервера превращались в «Ð¿Ð¾Ð´Ð±Ð¾Ñ». Вечер 16.12: лонг и шорт —
+# раздельно, у каждой стороны свой вердикт, пороги — по таймфрейму.
 param(
   [Parameter(Mandatory = $true)][string]$Api,
   [Parameter(Mandatory = $true)][string]$Token,
@@ -25,12 +26,7 @@ $base = $Api.TrimEnd("/")
 $dir = Join-Path (Get-Location) ("donchian-wfo-" + (Get-Date -Format "yyyyMMdd-HHmm"))
 New-Item -ItemType Directory -Path $dir -Force | Out-Null
 
-$COND = @{
-  edge_both_halves          = "перевес над случайным входом ≥ 0.20R в обеих половинах"
-  rule_positive_both_halves = "средний R > 0 в обеих половинах"
-  symbols_positive_share    = "≥ 60% монет в плюсе"
-  neighbors                 = "соседние каналы выше случайного входа"
-}
+$PARTS = @{ both = "обе стороны"; long = "лонг"; short = "шорт" }
 
 function Get-Raw([string]$uri) {
   for ($try = 1; $try -le 10; $try++) {
@@ -64,12 +60,23 @@ function Halves($h) {
 }
 
 function Why($verdict, $checks) {
-  # почему не accept: невыполненные условия или нехватка данных
+  # почему не accept: невыполненные условия (с порогами ТФ) или нехватка данных
+  $th = $checks.thresholds
   if ($verdict -eq "insufficient") {
-    return ("мало данных: {0} сделок, {1} монет (нужно ≥ 150 и ≥ 10)" -f $checks.rule_trades, $checks.symbols)
+    $mt = if ($th) { $th.min_trades } else { 150 }
+    $ms = if ($th) { $th.min_symbols } else { 10 }
+    return ("мало данных: {0} сделок, {1} монет (нужно ≥ {2} и ≥ {3})" -f $checks.rule_trades, $checks.symbols, $mt, $ms)
   }
   if ($null -eq $checks -or $null -eq $checks.conditions) { return "" }
-  $failed = @($checks.conditions.PSObject.Properties | Where-Object { -not $_.Value } | ForEach-Object { $COND[$_.Name] })
+  $edge = if ($th) { $th.min_edge_r } else { 0.2 }
+  $share = if ($th) { [int]([double]$th.min_pos_share * 100) } else { 60 }
+  $names = @{
+    edge_both_halves          = ("перевес над случайным входом ≥ {0}R в обеих половинах" -f $edge)
+    rule_positive_both_halves = "средний R > 0 в обеих половинах"
+    symbols_positive_share    = ("≥ {0}% монет в плюсе" -f $share)
+    neighbors                 = "соседние каналы выше случайного входа"
+  }
+  $failed = @($checks.conditions.PSObject.Properties | Where-Object { -not $_.Value } | ForEach-Object { $names[$_.Name] })
   if ($failed.Count -eq 0) { return "все условия выполнены" }
   return ("не выполнено: " + ($failed -join "; "))
 }
@@ -87,30 +94,37 @@ function Show-Wfo($res) {
     $g = $res.groups.$gname
     if ($null -eq $g) { continue }
     $label = if ($gname -eq "base") { "исходные" } else { "расширение" }
-    Write-Host ("  {0}: {1} — {2}" -f $label, $g.verdict, (Why $g.verdict $g.checks))
-    Write-Host ("    вне выборки: {0} сделок, ср. {1}R, случайный вход {2}R; перевес по половинам {3}; соседи: {4}" -f `
-      $g.oos.n, (Fmt $g.oos.rule_r), (Fmt $g.oos.control_r), (Halves $g.checks.rule_minus_control_halves), (Neighbors $g.checks))
-    foreach ($f in @($g.per_fold | Where-Object { $_ })) {
-      Write-Host ("    {0} … {1}: {2} (в выборке {3}R, {4}) → вне выборки {5}R ({6}) против {7}R" -f `
-        $f.from, $f.to, $f.selected, (Fmt $f.in_sample.avg_r), $f.in_sample.n, (Fmt $f.oos.avg_r), $f.oos.n, (Fmt $f.oos.control_avg_r))
+    Write-Host ("  [{0}] случайных входов на сделку: {1}" -f $label, $g.controls_per_trade)
+    foreach ($sd in @("long", "short")) {
+      $x = $g.sides.$sd
+      if ($null -eq $x) { continue }
+      Write-Host ("   {0}: {1} — {2}" -f $PARTS[$sd], $x.verdict, (Why $x.verdict $x.checks))
+      Write-Host ("     вне выборки: {0} сделок, ср. {1}R, случайный вход {2}R; перевес по половинам {3}; соседи: {4}" -f `
+        $x.oos.n, (Fmt $x.oos.rule_r), (Fmt $x.oos.control_r), (Halves $x.checks.rule_minus_control_halves), (Neighbors $x.checks))
+      foreach ($f in @($x.per_fold | Where-Object { $_ })) {
+        Write-Host ("     {0} … {1}: {2} (в выборке {3}R, {4}) → вне выборки {5}R ({6}) против {7}R" -f `
+          $f.from, $f.to, $f.selected, (Fmt $f.in_sample.avg_r), $f.in_sample.n, (Fmt $f.oos.avg_r), $f.oos.n, (Fmt $f.oos.control_avg_r))
+      }
+      Write-Host ("     выбор сейчас: {0} (в выборке {1}R, {2} сделок)" -f $x.selected, (Fmt $x.selected_in_sample.avg_r), $x.selected_in_sample.n)
     }
-    Write-Host ("    выбор сейчас: {0} (в выборке {1}R, {2} сделок)" -f $g.selected, (Fmt $g.selected_in_sample.avg_r), $g.selected_in_sample.n)
     foreach ($name in @("rule_0712", "video")) {
       $r = $g.refs.$name
       if ($null -eq $r) { continue }
       $title = if ($name -eq "video") { "правило из видео" } else { "правило 07.12" }
-      $v = $r.verdict
-      Write-Host ("    {0}: {1}, ср. {2}R против {3}R ({4} сделок, вся история) — {5}" -f `
-        $title, $v.verdict, (Fmt $r.rule_r), (Fmt $r.control_r), $r.n, (Why $v.verdict $v.checks))
-      if ($v.verdict -ne "insufficient") {
-        Write-Host ("      перевес по половинам {0}; средний R по половинам {1}; монет в плюсе {2}; соседи: {3}" -f `
-          (Halves $v.checks.rule_minus_control_halves), (Halves $v.checks.rule_halves), $v.checks.symbols_positive, (Neighbors $v.checks))
+      foreach ($part in @("both", "long", "short")) {
+        $x = $r.$part
+        if ($null -eq $x) { continue }
+        $v = $x.verdict
+        Write-Host ("   {0}, {1}: {2}, ср. {3}R против {4}R ({5} сделок, вся история) — {6}" -f `
+          $title, $PARTS[$part], $v.verdict, (Fmt $x.rule_r), (Fmt $x.control_r), $x.n, (Why $v.verdict $v.checks))
       }
     }
+    foreach ($sd in @("long", "short")) {
+      $pk = $res.params_now.$gname.$sd
+      $txt = if ($pk) { $pk } else { "правило 07.12" }
+      Write-Host ("   книга торгует, {0}: {1}" -f $PARTS[$sd], $txt)
+    }
   }
-  $pb = if ($res.params_now.base) { $res.params_now.base } else { "правило 07.12" }
-  $pe = if ($res.params_now.ext) { $res.params_now.ext } else { "правило 07.12" }
-  Write-Host ("  книга торгует: исходные — {0}; расширение — {1}" -f $pb, $pe)
 }
 
 foreach ($tf in ($Timeframes -split "," | ForEach-Object { $_.Trim() } | Where-Object { $_ })) {

@@ -13,6 +13,8 @@
 // (#donchian-wfo-2026-12-16) Подбор настроек под таймфрейм (walk-forward):
 // блок «Подбор настроек» — что выбрано, вердикт вне выборки, опорные правила.
 // Книга торгует выбором, если ТФ в DONCHIAN_WFO_APPLY (выше бумаги — при accept).
+// (#donchian-atrail-2026-12-16) Лонг и шорт подбираются раздельно; выход —
+// канал или ступенчатый трейлинг (безубыток, трейлинг с порога, сужение с +3R).
 
 import { useEffect, useRef, useState } from "react";
 import AppShell from "../../components/AppShell";
@@ -46,21 +48,33 @@ const VERDICT: Record<string, string> = { accept: "accept — перевес в�
 const GROUP_LABEL: Record<string, string> = { base: "исходные монеты", ext: "расширение" };
 const SIDE: Record<string, string> = { long: "Лонг", short: "Шорт" };
 
-// Клетка подбора "n20.trail3.ema50.adx20.chop40" → «канал 20 · трейлинг 3 ATR · EMA50 · ADX ≥ 20 · CHOP < 40»
+// Ступенчатый трейлинг "at10_20_20_10" (числа ×10) → «безубыток с +1R, трейлинг 2 ATR с +2R, 1 ATR с +3R»
+function atrailLabel(kind: any): string | null {
+  const m = /^at(\d+)_(\d+)_(\d+)_(\d+)$/.exec(String(kind || ""));
+  if (!m) return null;
+  const [be, act, k, tight] = m.slice(1).map((x) => Number(x) / 10);
+  return `стоп 2 ATR${be > 0 ? `, безубыток с +${be}R` : ""}, трейлинг ${k} ATR с +${act}R, ${tight} ATR с +3R`;
+}
+// Клетка подбора "n20.at10_20_20_10.ema50.adx20.chop40" → «канал 20 · … · EMA50 · ADX ≥ 20 · CHOP < 40»
 function paramsLabel(key: any): string {
-  const m = /^n(\d+)\.(channel|trail\d+)\.ema(\d+)\.adx(\d+)\.chop(\d+)$/.exec(String(key || ""));
+  const m = /^n(\d+)\.(channel|trail\d+|at\d+_\d+_\d+_\d+)\.ema(\d+)\.adx(\d+)\.chop(\d+)$/.exec(String(key || ""));
   if (!m) return String(key || "—");
   const n = Number(m[1]);
   const exitN: Record<number, number> = { 10: 5, 20: 10, 30: 15, 55: 20 };
   const parts = [`канал ${n}`];
-  parts.push(m[2] === "channel" ? `выход по каналу ${exitN[n] ?? Math.floor(n / 2)}, стоп 2 ATR` : `стоп и трейлинг ${m[2].slice(5)} ATR`);
+  if (m[2] === "channel") parts.push(`выход по каналу ${exitN[n] ?? Math.floor(n / 2)}, стоп 2 ATR`);
+  else parts.push(atrailLabel(m[2]) || `стоп и трейлинг ${m[2].slice(5)} ATR`);
   if (m[3] !== "0") parts.push(`EMA${m[3]}`);
   if (m[4] !== "0") parts.push(`ADX ≥ ${m[4]}`);
   if (m[5] !== "0") parts.push(`CHOP < ${m[5]}`);
   return parts.join(" · ");
 }
 function isTrail(kind: any): boolean {
-  return kind === "chandelier3" || /^trail\d+$/.test(String(kind || ""));
+  return kind === "chandelier3" || /^trail\d+$/.test(String(kind || "")) || atrailLabel(kind) !== null;
+}
+// настройки подбора группы по сторонам: { long: key|null, short: key|null }
+function sidesWithParams(byGroup: any): string[] {
+  return ["long", "short"].filter((sd) => byGroup && byGroup[sd]);
 }
 const MODE: Record<string, string> = { paper: "бумага", dry_run: "dry run", live: "LIVE" };
 const TF_LABEL: Record<string, string> = { "1w": "W1", "1d": "D1", "4h": "H4", "1h": "H1", "15m": "M15", "5m": "M5" };
@@ -175,10 +189,11 @@ export default function DonchianPage() {
             {(rule.sides || []).map((s: string) => SIDE[s] || s).join(" и ") || "—"}
             {state?.variant && state.variant !== "none" ? `, фильтр ${VARIANT_LABEL[state.variant] || state.variant}` : ""}. Исполнение:{" "}
             {MODE[lv.effective_mode] || lv.effective_mode || "бумага"}.
-            {state?.params?.base || state?.params?.ext
+            {["base", "ext"].some((g) => sidesWithParams(state?.params?.[g]).length)
               ? ` Настройки подбора: ${["base", "ext"]
-                  .filter((g) => state.params[g])
-                  .map((g) => `${GROUP_LABEL[g]} — ${paramsLabel(state.params[g])}`)
+                  .flatMap((g) =>
+                    sidesWithParams(state.params[g]).map((sd) => `${GROUP_LABEL[g]}, ${SIDE[sd].toLowerCase()} — ${paramsLabel(state.params[g][sd])}`),
+                  )
                   .join("; ")}.`
               : ""}
           </p>
@@ -215,7 +230,7 @@ export default function DonchianPage() {
             <span className="ml-2 text-xs font-normal text-emerald-100/50">
               {b.active === false ? "выкл" : MODE[b.effective_mode] || "бумага"}
               {b.validated_groups?.length ? " ✓" : ""}
-              {b.params?.base || b.params?.ext ? " · подбор" : ""}
+              {["base", "ext"].some((g) => sidesWithParams(b.params?.[g]).length) ? " · подбор" : ""}
               {b.positions ? ` · ${b.positions} поз.` : ""}
             </span>
           </button>
@@ -320,7 +335,11 @@ export default function DonchianPage() {
                     </td>
                     <td className="pr-3">
                       {isTrail(p.exit_kind) ? (
-                        "трейлинг (стоп)"
+                        p.atrail ? (
+                          p.trail_active ? "трейлинг (стоп)" : p.be_done ? "безубыток (стоп)" : `стоп; безубыток с +${p.atrail.be_r}R`
+                        ) : (
+                          "трейлинг (стоп)"
+                        )
                       ) : (
                         <>
                           {p.exit_kind === "tp2r" ? <span className="mr-1">цель {fmtPx(p.tp)} ·</span> : null}
@@ -379,7 +398,12 @@ export default function DonchianPage() {
                     <td className="py-2 pr-3 font-semibold text-emerald-200">
                       {sym}
                       {w.params ? (
-                        <span className="ml-1 text-xs font-normal text-sky-300/80" title={paramsLabel(w.params)}>
+                        <span
+                          className="ml-1 text-xs font-normal text-sky-300/80"
+                          title={Object.entries(w.params)
+                            .map(([sd, k]: [string, any]) => `${SIDE[sd] || sd}: ${paramsLabel(k)}`)
+                            .join("\n")}
+                        >
                           подбор
                         </span>
                       ) : null}
@@ -521,80 +545,92 @@ function LiveBlock({ lv, live, busy, onClearHalt }: { lv: any; live: any; busy: 
   );
 }
 
-// (#donchian-wfo-2026-12-16) Подбор настроек: чем торгует книга, вердикт вне выборки, фолды, опорные правила
+// (#donchian-wfo-2026-12-16) Подбор настроек: чем торгует книга, вердикт вне выборки, фолды, опорные правила — по сторонам
 function WfoBlock({ state, tf }: { state: any; tf: string }) {
   const wfo: Record<string, any> = state?.wfo || {};
-  const reasons: Record<string, string> = state?.params_reason || {};
-  const groups = ["base", "ext"];
+  const reasons: Record<string, any> = state?.params_reason || {};
   const run = `/analytics/donchian-wfo?tf=${tf}&refresh=true`;
+  const verdictCls = (v: any) => (v === "accept" ? "text-emerald-300" : v === "reject" ? "text-red-300" : "text-amber-300");
   return (
     <section className="rounded-2xl border border-sky-900/60 bg-black/30 p-5">
       <h2 className="mb-1 text-sm font-semibold uppercase tracking-wide text-emerald-100/50">Подбор настроек (walk-forward)</h2>
       <p className="mb-3 text-xs text-emerald-100/40">
-        Сетка 144 клеток: канал 10/20/55, выход по каналу или трейлинг 2/3/4 ATR, фильтры EMA50/200, ADX ≥ 20, Choppiness &lt; 40. История
-        делится на 4 периода; настройки для каждого следующего выбираются только по сделкам, закрытым раньше. Вердикт — по сделкам,
-        которых подбор не видел, против случайного входа. Средний R выбранной клетки на всей истории — в выборке и перевесом не является.
+        Лонг и шорт подбираются раздельно. Сетка: канал 10/20/55; выход по каналу или ступенчатый трейлинг (стоп 2 ATR, безубыток с
+        +1…1.5R, трейлинг с +1.5…2.5R, сужение с +3R); фильтры EMA50/200, ADX ≥ 20, Choppiness &lt; 40. История делится на 4 периода;
+        настройки для следующего выбираются только по сделкам, закрытым раньше. Вердикт — по сделкам, которых подбор не видел, против
+        случайного входа ({wfo.base?.controls_per_trade || wfo.ext?.controls_per_trade || "несколько"} случайных входов на сделку).
+        Средний R выбора на всей истории — в выборке и перевесом не является.
         {state?.wfo_applied ? "" : " Подбор для этого ТФ не включён (DONCHIAN_WFO_APPLY) — книга торгует правилом 07.12."}
       </p>
       <div className="grid gap-4 md:grid-cols-2">
-        {groups.map((g) => {
+        {["base", "ext"].map((g) => {
           const w = wfo[g];
           return (
             <div key={g} className="rounded-xl border border-emerald-950 bg-black/20 p-3 text-sm">
               <div className="mb-1 font-semibold text-emerald-200">{GROUP_LABEL[g]}</div>
-              <div className="text-xs text-emerald-100/60">
-                {state?.params?.[g] ? `Торгуется: ${paramsLabel(state.params[g])}` : reasons[g] || "—"}
-              </div>
               {!w ? (
-                <div className="mt-2 text-xs text-emerald-100/50">Прогона ещё не было: {run}</div>
+                <div className="text-xs text-emerald-100/50">Прогона ещё не было: {run}</div>
               ) : (
                 <>
-                  <div className={"mt-2 font-semibold " + (w.verdict === "accept" ? "text-emerald-300" : w.verdict === "reject" ? "text-red-300" : "text-amber-300")}>
-                    {VERDICT[w.verdict] || w.verdict || "—"}
-                    <span className="ml-2 text-xs font-normal text-emerald-100/50">{fmtDate(w.at)}</span>
-                  </div>
-                  <div className="text-xs text-emerald-100/60">
-                    Вне выборки: {w.oos?.n ?? 0} сделок · ср. {fmt(w.oos?.rule_r)}R против случайного входа {fmt(w.oos?.control_r)}R
-                    {w.checks?.rule_minus_control_halves
-                      ? ` · перевес по половинам ${w.checks.rule_minus_control_halves.map((x: any) => fmt(x)).join(" / ")}R`
-                      : ""}
-                    {w.checks?.symbols_positive ? ` · монет в плюсе ${w.checks.symbols_positive}` : ""}
-                  </div>
-                  <div className="mt-1 text-xs text-emerald-100/60">
-                    Выбор сейчас: {w.selected ? paramsLabel(w.selected) : "нет клетки с ≥50 сделками"}
-                    {w.selected_in_sample?.n ? ` (в выборке ${w.selected_in_sample.n} сделок, ср. ${fmt(w.selected_in_sample.avg_r)}R)` : ""}
-                  </div>
-                  <table className="mt-2 w-full text-xs">
-                    <thead className="text-left text-emerald-100/40">
-                      <tr>
-                        <th className="pr-2">Период</th>
-                        <th className="pr-2">Выбрано до него</th>
-                        <th className="pr-2">В выборке</th>
-                        <th className="pr-2">Вне выборки</th>
-                        <th>Случайный вход</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {(w.per_fold || []).map((f: any) => (
-                        <tr key={f.fold} className="border-t border-emerald-950/60">
-                          <td className="py-1 pr-2 text-emerald-100/60">
-                            {f.from} — {f.to}
-                          </td>
-                          <td className="pr-2" title={f.selected || ""}>
-                            {f.selected ? paramsLabel(f.selected) : "—"}
-                          </td>
-                          <td className="pr-2">{f.in_sample?.n ? `${fmt(f.in_sample.avg_r)}R (${f.in_sample.n})` : "—"}</td>
-                          <td className={"pr-2 " + toneCls(f.oos?.avg_r)}>{f.oos?.n ? `${fmt(f.oos.avg_r)}R (${f.oos.n})` : "—"}</td>
-                          <td className="text-emerald-100/60">{fmt(f.oos?.control_avg_r)}R</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                  <div className="mt-2 text-xs text-emerald-100/60">
+                  <div className="text-xs text-emerald-100/40">прогон {fmtDate(w.at)}</div>
+                  {["long", "short"].map((sd) => {
+                    const x = (w.sides || {})[sd];
+                    const traded = state?.params?.[g]?.[sd];
+                    return (
+                      <div key={sd} className="mt-2 border-t border-emerald-950/60 pt-2">
+                        <div className="flex flex-wrap items-baseline gap-2">
+                          <span className="font-semibold text-emerald-100">{SIDE[sd]}</span>
+                          <span className={"font-semibold " + verdictCls(x?.verdict)}>{VERDICT[x?.verdict] || x?.verdict || "—"}</span>
+                        </div>
+                        <div className="text-xs text-emerald-100/60">
+                          {traded ? `Торгуется: ${paramsLabel(traded)}` : reasons?.[g]?.[sd] || "—"}
+                        </div>
+                        {x ? (
+                          <>
+                            <div className="text-xs text-emerald-100/60">
+                              Вне выборки: {x.oos?.n ?? 0} сделок · ср. {fmt(x.oos?.rule_r)}R против случайного входа {fmt(x.oos?.control_r)}R
+                              {x.checks?.rule_minus_control_halves
+                                ? ` · перевес по половинам ${x.checks.rule_minus_control_halves.map((v: any) => fmt(v)).join(" / ")}R`
+                                : ""}
+                              {x.checks?.symbols_positive ? ` · монет в плюсе ${x.checks.symbols_positive}` : ""}
+                              {x.checks?.thresholds ? ` · порог перевеса ${x.checks.thresholds.min_edge_r}R` : ""}
+                            </div>
+                            <div className="text-xs text-emerald-100/60">
+                              Выбор сейчас: {x.selected ? paramsLabel(x.selected) : "нет клетки с достаточным числом сделок"}
+                              {x.selected_in_sample?.n ? ` (в выборке ${x.selected_in_sample.n} сделок, ср. ${fmt(x.selected_in_sample.avg_r)}R)` : ""}
+                            </div>
+                            <table className="mt-1 w-full text-xs">
+                              <tbody>
+                                {(x.per_fold || []).map((f: any) => (
+                                  <tr key={f.fold} className="border-t border-emerald-950/40">
+                                    <td className="py-1 pr-2 text-emerald-100/50">
+                                      {f.from} — {f.to}
+                                    </td>
+                                    <td className="pr-2" title={f.selected || ""}>
+                                      {f.selected ? paramsLabel(f.selected) : "—"}
+                                    </td>
+                                    <td className={"pr-2 " + toneCls(f.oos?.avg_r)}>{f.oos?.n ? `${fmt(f.oos.avg_r)}R (${f.oos.n})` : "—"}</td>
+                                    <td className="text-emerald-100/50">случ. {fmt(f.oos?.control_avg_r)}R</td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </>
+                        ) : null}
+                      </div>
+                    );
+                  })}
+                  <div className="mt-2 border-t border-emerald-950/60 pt-2 text-xs text-emerald-100/60">
                     {Object.entries(w.refs || {}).map(([name, r]: [string, any]) => (
                       <div key={name}>
-                        {name === "video" ? "Правило из видео" : "Правило 07.12"} ({paramsLabel(r.cell)}): {r.verdict?.verdict || "—"}, ср.{" "}
-                        {fmt(r.rule_r)}R против {fmt(r.control_r)}R ({r.n ?? 0} сделок, вся история)
+                        {name === "video" ? "Правило из видео" : "Правило 07.12"} ({paramsLabel(r.cell)}), вся история:{" "}
+                        {["both", "long", "short"]
+                          .map((part) => {
+                            const x = r[part] || {};
+                            const label = part === "both" ? "обе стороны" : SIDE[part].toLowerCase();
+                            return `${label} ${x.verdict?.verdict || "—"} (${fmt(x.rule_r)}R против ${fmt(x.control_r)}R, ${x.n ?? 0})`;
+                          })
+                          .join("; ")}
                       </div>
                     ))}
                   </div>
