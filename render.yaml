@@ -582,7 +582,7 @@ services:
       # DONCHIAN_LIVE_ENABLED "true" — решение владельца после ≥3 чистых входов
       # dry_run (GET /donchian/live?tf=1d → go_live_blockers пуст, кроме этих).
       - key: DONCHIAN_EXECUTION_MODE
-        value: "dry_run"
+        value: "live"
       - key: DONCHIAN_LIVE_ENABLED
         value: "true"
       - key: DONCHIAN_LIVE_TIMEFRAMES
