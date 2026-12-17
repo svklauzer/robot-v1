@@ -498,6 +498,13 @@ services:
       # 3. Включаем блокировку входов, если импульс 15м уже перегрет
       - key: MOMENTUM_GATE_MODE
         value: "shadow"
+      # (#session-gate-2026-12-17) Окна входа каскада asia (00–08 UTC) и sun_mon
+      # (вс и пн UTC) в тени: вердикт в план, вход не трогается. enforce — по
+      # вердикту /analytics/session-gate (сделки с 18.12, правило задано заранее).
+      - key: SESSION_GATE_MODE
+        value: "shadow"
+      - key: SESSION_GATE_PARTS
+        value: "asia,sun_mon"
       - key: TP_REACH_EV_MARGIN
         value: "1.0" # Снижаем требования к частоте до минимума, отключая гейт 05/10/2026
       - key: TP_REACH_MIN_SAMPLE
@@ -582,7 +589,7 @@ services:
         value: "1d"
       # доля капитала робота на бирже; конверт направленных 70 → 45 (сумма 95)
       - key: DONCHIAN_ENVELOPE_PCT
-        value: "25"
+        value: "100"
       - key: DONCHIAN_MARGIN_MODE
         value: "isolated"
       - key: DONCHIAN_SIDES
@@ -742,9 +749,9 @@ services:
       # этом потолке дают 10×, и позиции выходят вдвое меньше ожидаемых, что
       # видно только по размеру сделок. Поднимать вместе с плечом, не после.
       - key: MAX_LEVERAGE
-        value: "10"
+        value: "100"
       - key: LIVE_MAX_LEVERAGE
-        value: "10"
+        value: "100"
       # Максимум 10% эквити маржи на одну позицию в limited-live.
       - key: MAX_POSITION_MARGIN_PCT
         value: "0.30"

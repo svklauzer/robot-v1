@@ -567,6 +567,24 @@ def analytics_donchian_risk_sim(tf: str = "4h", refresh: bool = False):
     return donchian_risk_sim.start_or_get(tf, refresh=refresh)
 
 
+@router.get("/session-gate", dependencies=[Depends(require_owner_action)])
+def analytics_session_gate():
+    """(#session-gate-2026-12-17) Окна входа каскада asia (00–08 UTC) и sun_mon
+    (вс и пн UTC): история до 18.12 по частям и половинам и проверка вперёд по
+    правилу, заданному до неё (services/session_gate.py): внутри и вне окна по
+    ≥150 сделок, разница среднего R ≤ −0.10 и верх 95% интервала (бутстрэп по
+    дням UTC) < 0 — accept; разница ≥ 0 или 600 сделок в окне без accept —
+    reject. Фантомы не считаются. Ничего не меняет; блок включается
+    SESSION_GATE_MODE=enforce."""
+    from services import session_gate
+
+    db = SessionLocal()
+    try:
+        return session_gate.report(session_gate.load_rows(db))
+    finally:
+        db.close()
+
+
 
 @router.get("/signal-entry", dependencies=[Depends(require_owner_action)])
 def analytics_signal_entry():

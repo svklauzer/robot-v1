@@ -24,7 +24,7 @@ from services.telegram_router import TelegramRouter
 from services.trade_plan import TradePlanBuilder
 from services.market_intelligence import MarketIntelligenceEngine
 from services.exposure_guard import ExposureGuard
-from services import trend_trigger, tz_entry_shadow, tp_reachability, momentum_gate
+from services import trend_trigger, tz_entry_shadow, tp_reachability, momentum_gate, session_gate
 from services.trend_resume import TrendResumeTracker
 from services.regime_expectancy_sizer import RegimeExpectancySizer
 from services.setup_reach import SetupReachService, apply_geometry as apply_setup_geometry
@@ -879,6 +879,26 @@ class RobotLoop:
                 db.flush()
                 continue
 
+            # (#session-gate-2026-12-17) Окна входа по времени: asia (00–08 UTC)
+            # и sun_mon (вс и пн UTC). В shadow только вердикт в план, в enforce
+            # вход в окнах частей SESSION_GATE_PARTS не открывается. Разбор,
+            # цифры и правило проверки — в services/session_gate.py.
+            _session = session_gate.evaluate(datetime.now(timezone.utc))
+            if _session and _session.get("blocks"):
+                self.decisions.record(
+                    db,
+                    symbol=symbol,
+                    status="blocked",
+                    decision="blocked_session_gate",
+                    action=result.action,
+                    regime=str(getattr(result, "regime", "") or ""),
+                    radar_state=getattr(result, "radar_state", None),
+                    confidence_hint=getattr(result, "confidence_hint", None),
+                    payload=_session,
+                )
+                db.flush()
+                continue
+
             performance = self.symbol_performance_guard.analyze(
                 db=db,
                 bot_id=bot.id,
@@ -1598,6 +1618,8 @@ class RobotLoop:
                     "stop_floor": _stop_floor,
                     # (#momentum-late-2026-09-12) Вердикт гейта импульса — и в тени.
                     "momentum_gate": _momentum,
+                    # (#session-gate-2026-12-17) Окно входа по времени — и в тени.
+                    "session_gate": _session,
                     # (#expectancy-2026-07-27) ПРИЧИНА ВХОДА. Раньше не писалась
                     # вовсе: разрез результата по типу сетапа был невозможен —
                     # `trend_volume_breakout_v2` и разворот от поддержки лежали в

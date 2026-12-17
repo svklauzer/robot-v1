@@ -47,6 +47,8 @@ export default function GridV2Page() {
   const [investment, setInvestment] = useState(50);
   const [spec, setSpec] = useState<Spec | null>(null);
   const [price, setPrice] = useState<number | null>(null);
+  // (#grid-v2-hardening-2026-12-17) разбор размера: бюджет конверта, ячейка, минимум биржи
+  const [sizing, setSizing] = useState<any>(null);
 
   // бэктест
   const [bt, setBt] = useState<any>(null);
@@ -99,6 +101,7 @@ export default function GridV2Page() {
       const p = await apiGet(`/grid/v2/preview?${q}`);
       setSpec(p.spec);
       setPrice(p.price);
+      setSizing(p.sizing || null);
     });
 
   const create = () =>
@@ -192,7 +195,11 @@ export default function GridV2Page() {
         <Card title="Нереализ. итог" value={`${fmt(totals.open_unrealized_usdt)} USDT`} tone={tone(totals.open_unrealized_usdt)} />
         <Card title="Закрыто сеток" value={totals.closed ?? 0} sub={`в плюсе ${totals.wins ?? 0}`} />
         <Card title="Реализ. итог" value={`${fmt(totals.realized_usdt)} USDT`} tone={tone(totals.realized_usdt)} />
-        <Card title="Маржа бота" value={`${fmt(state?.defaults?.investment, 0)} USDT`} sub={`перецентр. ${state?.defaults?.restart_hours ?? "—"} ч · пауза ${state?.defaults?.cooldown_hours ?? "—"} ч`} />
+        <Card
+          title="Бюджет на символ"
+          value={`${fmt(state?.budget?.budget_usdt, 2)} USDT`}
+          sub={`конверт ${fmt(state?.budget?.envelope_usdt, 2)} (${state?.budget?.share_pct ?? "—"}%) · занято ${fmt(state?.budget?.used_usdt, 2)} · потолок ${fmt(state?.defaults?.investment_cap, 0)}`}
+        />
       </section>
 
       {/* Новая сетка */}
@@ -270,6 +277,8 @@ export default function GridV2Page() {
           </div>
         )}
 
+        {sizing && <SizingPanel sizing={sizing} />}
+
         {bt && <BacktestPanel bt={bt} />}
       </section>
 
@@ -332,6 +341,46 @@ export default function GridV2Page() {
 
 // ── части ────────────────────────────────────────────────────────────────────
 
+const BLOCK_LABEL: Record<string, string> = {
+  envelope_empty: "конверт сетки пуст",
+  below_venue_lot: "ячейка меньше минимального лота биржи",
+  below_venue_min_cost: "ячейка дешевле минимального ордера биржи",
+  below_venue_min_amount: "ячейка меньше минимального объёма биржи",
+  below_min_level_usdt: "лимиты биржи недоступны, ячейка ниже пола",
+  step_below_fees: "после округления шаг не окупает две комиссии",
+  tick_collapses_levels: "шаг цены биржи схлопывает уровни",
+};
+
+function blockText(reason: string): string {
+  const key = Object.keys(BLOCK_LABEL).find((k) => reason.startsWith(k));
+  return key ? `${BLOCK_LABEL[key]} (${reason})` : reason;
+}
+
+function SizingPanel({ sizing }: { sizing: any }) {
+  const b = sizing.budget || {};
+  return (
+    <div className={"mt-4 rounded-xl border p-4 text-sm " + (sizing.blocked ? "border-red-900 bg-red-950/30 text-red-100" : "border-emerald-950 bg-black/30 text-emerald-100/80")}>
+      {sizing.blocked ? (
+        <div className="font-semibold">Сетку не открыть: {blockText(String(sizing.blocked))}</div>
+      ) : (
+        <div className="font-semibold text-emerald-200">
+          Размер под конверт и биржу: {sizing.grids} сеток{sizing.grids !== sizing.grids_requested ? ` (из ${sizing.grids_requested} — меньше нельзя по минимуму)` : ""}
+        </div>
+      )}
+      <div className="mt-2 flex flex-wrap gap-2 text-xs">
+        <Chip>бюджет {fmt(sizing.budget_usdt, 2)} USDT</Chip>
+        <Chip>конверт {fmt(b.envelope_usdt, 2)} USDT, занято {fmt(b.used_usdt, 2)}</Chip>
+        {sizing.cell_qty != null && <Chip>ячейка {fmt(sizing.cell_qty, 6)} · от {fmt(sizing.smallest_cell_usdt, 2)} USDT</Chip>}
+        <Chip>
+          минимум биржи{" "}
+          {sizing.limits_available ? `${sizing.min_cost != null ? fmt(sizing.min_cost, 2) + " USDT" : "—"} / ${sizing.min_amount != null ? fmt(sizing.min_amount, 6) : "—"}` : "неизвестен"}
+        </Chip>
+        {sizing.min_step_pct != null && <Chip>мин. шаг {fmt(sizing.min_step_pct, 3)}%</Chip>}
+      </div>
+    </div>
+  );
+}
+
 function BotCard({ bot, onStop, busy }: { bot: any; onStop: () => void; busy: boolean }) {
   const s = bot.summary || {};
   const sp: Spec = bot.spec;
@@ -360,6 +409,7 @@ function BotCard({ bot, onStop, busy }: { bot: any; onStop: () => void; busy: bo
           <Metric k="Доход сетки" v={`${fmt(s.grid_profit)} USDT`} tone="good" />
           <Metric k="Нереализовано" v={`${fmt(s.unrealized)} USDT`} tone={s.unrealized >= 0 ? "good" : "bad"} />
           <Metric k="Комиссии" v={`${fmt(s.fees)} USDT`} />
+          <Metric k="Фондирование" v={`${fmt(-(s.funding || 0))} USDT`} tone={(s.funding || 0) <= 0 ? "good" : "bad"} />
           <Metric k="Кругов / исполнений" v={`${s.round_trips} / ${s.fills}`} />
           <Metric k="Позиция" v={`${fmt(s.position_qty, 6)} · занято ячеек ${bot.cells_holding}/${bot.cells_total}`} />
           <Metric k="Макс. просадка" v={`${fmt(s.max_drawdown_pct)}%`} />

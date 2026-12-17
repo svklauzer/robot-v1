@@ -120,15 +120,66 @@ def _arb_holds(db) -> bool:
         return True
 
 
+def _grid_v2_row():
+    """Строка состояния сетки v2 (grid_state id=2), когда движка нет в процессе."""
+    from core.db import SessionLocal
+    from models.grid_state import GridState as Row
+
+    db = SessionLocal()
+    try:
+        row = db.get(Row, 2)
+        if row is None:
+            return False, {}
+        return bool(row.enabled), dict(row.cycles or {})
+    finally:
+        db.close()
+
+
+def _grid_v2_busy() -> bool:
+    """Сетка v2 занимает конверт (#grid-v2-hardening-2026-12-17): есть работающие
+    боты или включён авто-режим — он откроет их сам на следующем тике, и отдать
+    долю направленным значило бы дважды пообещать одни деньги. Неизвестно —
+    занимает."""
+    enabled = bool(getattr(settings, "GRID_V2_ENABLED", True))
+    try:
+        from services import grid_v2_engine
+
+        eng = grid_v2_engine.current()
+        if eng is not None:
+            return eng.holds() or (enabled and bool(eng.auto))
+        auto, bots = _grid_v2_row()
+        running = any(isinstance(b, dict) and b.get("status") == "running" for b in bots.values())
+        return running or (enabled and auto)
+    except Exception:  # noqa: BLE001
+        return True
+
+
+def _grid_v2_used() -> float | None:
+    """Маржа ботов сетки v2: вложение каждого работающего (худший случай)."""
+    try:
+        from services import grid_v2_engine
+
+        eng = grid_v2_engine.current()
+        if eng is not None:
+            return float(eng.used_margin())
+        _auto, bots = _grid_v2_row()
+        return round(sum(float((b.get("spec") or {}).get("investment") or 0.0) for b in bots.values()
+                         if isinstance(b, dict) and b.get("status") == "running"), 6)
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def _grid_holds() -> bool:
     try:
         from services.grid_store import GridStore
 
         # Стор читает состояние из файла, синглтона у него нет — движок тоже
         # создаёт его на месте (`GridEngine.__init__`).
-        return bool(getattr(GridStore(), "cycles", None))
+        if getattr(GridStore(), "cycles", None):
+            return True
     except Exception:  # noqa: BLE001
         return True
+    return _grid_v2_busy()
 
 
 def effective_shares(db=None) -> dict[str, float]:
@@ -217,9 +268,12 @@ def used_usdt(contour: str, db=None, bot_id: int | None = None) -> float | None:
 
             # Считает маржу ИСПОЛНЕННЫХ уровней активных циклов — незалитые
             # уровни капитал ещё не занимают.
-            return round(float(GridStore().grid_used_margin() or 0.0), 6)
+            v1 = float(GridStore().grid_used_margin() or 0.0)
         except Exception:  # noqa: BLE001
             return None
+        # (#grid-v2-hardening-2026-12-17) боты сетки v2 — тот же контур
+        v2 = _grid_v2_used()
+        return None if v2 is None else round(v1 + v2, 6)
 
     if contour == DONCHIAN:
         try:

@@ -80,6 +80,8 @@ const IMPORTANT_DECISIONS = [
   "tp2_reached_too_rarely",
   // (#momentum-late-2026-09-12) Гейт импульса по тренду в enforce.
   "momentum_aligned_late_entry",
+  // (#session-gate-2026-12-17) Окно входа по времени (asia / sun_mon) в enforce.
+  "blocked_session_gate",
   "extended_from_ema20",
   "extended_from_ema20_shadow",
   // (#target-geometry-2026-12-04) первая цель ближе стопа — сделка не берётся
@@ -1135,6 +1137,7 @@ function decisionLabel(code: string | null | undefined) {
     // достижимость цели и экономика
     tp2_reached_too_rarely: "TP2 достигается слишком редко",
     momentum_aligned_late_entry: "Импульс уже по тренду — поздний вход",
+    blocked_session_gate: "Окно времени: 00–08 UTC или вс/пн",
     target_below_stop: "Цель ближе стопа — сделка не оплачивает риск",
     target_below_stop_shadow: "Цель ближе стопа (тень)",
     plan_negative_on_market_paths: "План в минусе на реальном ходе цены после похожих входов",

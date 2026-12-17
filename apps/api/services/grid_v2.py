@@ -24,6 +24,20 @@ investment × leverage; ликвидация — когда капитал (вл
 зелёная: open → low → high → close, красная: open → high → low → close.
 Внутри одного отрезка ячейка исполняется не больше одного раза за проход.
 Модуль чистый: без БД и биржи; данные приходят снаружи.
+
+Правки 17.12 (#grid-v2-hardening-2026-12-17):
+  • объём ячейки — по худшему случаю: сумма цен, по которым ячейки наберут
+    позицию (a у лонга, b у шорта, цена старта у набранных сразу), умноженная
+    на q, равна investment × leverage. Прежнее «среднее центров» в шорт-сетке
+    при широком диапазоне требовало больше маржи, чем вложено (на 1.5× ширине
+    — около 20%), а в лонг-сетке недоиспользовало её;
+  • уровни и объём могут прийти уже округлёнными к шагу цены и лоту биржи
+    (level_prices, cell_qty) — их считает движок по данным площадки;
+  • фондирование: settle_funding списывает ставку с чистой позиции в момент
+    расчёта (ставка > 0 — платит лонг), run() — на границах 8 ч по времени свечей;
+  • разрыв между закрытием прошлой свечи и открытием новой проходится как
+    отрезок: уровни внутри исполняются, а стоп, перепрыгнутый разрывом,
+    закрывает позицию по цене открытия, а не по уровню стопа.
 """
 from __future__ import annotations
 
@@ -48,6 +62,10 @@ class GridSpec:
     taker_fee: float = 0.0005
     slippage: float = 0.0002         # доля цены на рыночном закрытии
     maint_margin: float = 0.005      # поддерживающая маржа, доля номинала
+    # (#grid-v2-hardening-2026-12-17) Уровни, уже округлённые к шагу цены
+    # площадки, и объём ячейки, округлённый вниз к её лоту. None — считать.
+    level_prices: list[float] | None = None
+    cell_qty: float | None = None
 
     def validate(self) -> None:
         if not (self.lower > 0 and self.upper > self.lower):
@@ -60,15 +78,28 @@ class GridSpec:
             raise ValueError("spacing")
         if self.investment <= 0 or self.leverage <= 0:
             raise ValueError("investment/leverage")
+        if self.level_prices is not None:
+            lv = [float(x) for x in self.level_prices]
+            if len(lv) < 3 or any(b <= a for a, b in zip(lv, lv[1:])) or lv[0] <= 0:
+                raise ValueError("level_prices")
+        if self.cell_qty is not None and not float(self.cell_qty) > 0:
+            raise ValueError("cell_qty")
 
 
 def levels(spec: GridSpec) -> list[float]:
+    if spec.level_prices is not None:
+        return [float(x) for x in spec.level_prices]
     n = int(spec.grids)
     if spec.spacing == "arithmetic":
         step = (spec.upper - spec.lower) / n
-        return [spec.lower + i * step for i in range(n + 1)]
-    r = (spec.upper / spec.lower) ** (1.0 / n)
-    return [spec.lower * r ** i for i in range(n + 1)]
+        lv = [spec.lower + i * step for i in range(n + 1)]
+    else:
+        r = (spec.upper / spec.lower) ** (1.0 / n)
+        lv = [spec.lower * r ** i for i in range(n + 1)]
+    # края — ровно границы диапазона: lower·r^n в float бывает 150.00000000000003,
+    # и верхняя ячейка не исполнялась при касании ровно upper
+    lv[0], lv[-1] = float(spec.lower), float(spec.upper)
+    return lv
 
 
 def step_pct(spec: GridSpec) -> float:
@@ -80,6 +111,46 @@ def step_pct(spec: GridSpec) -> float:
 def profit_per_grid_pct(spec: GridSpec) -> float:
     """Чистый доход одного круга ячейки в % от её номинала (как в OKX)."""
     return step_pct(spec) - 2 * spec.maker_fee * 100.0
+
+
+def min_step_pct(spec: GridSpec) -> float:
+    """Самый узкий шаг ячейки в %: после округления уровней ячейки неравны,
+    и окупать две maker-комиссии обязана самая узкая."""
+    lv = levels(spec)
+    return min((b / a - 1.0) * 100.0 for a, b in zip(lv, lv[1:]))
+
+
+def _cell_side(spec: GridSpec, a: float, b: float, price: float) -> str:
+    if spec.mode == "long":
+        return "long"
+    if spec.mode == "short":
+        return "short"
+    return "long" if b <= price else "short" if a >= price else (
+        "long" if price - a >= b - price else "short")
+
+
+def entry_prices(spec: GridSpec, price: float) -> list[float]:
+    """Цена, по которой каждая ячейка наберёт позицию: a у лонга, b у шорта,
+    цена старта у ячеек, набранных сразу (лонг-сетка — выше цены, шорт — ниже)."""
+    lv = levels(spec)
+    out = []
+    for a, b in zip(lv, lv[1:]):
+        side = _cell_side(spec, a, b, price)
+        if spec.mode == "long" and a >= price:
+            out.append(price)
+        elif spec.mode == "short" and b <= price:
+            out.append(price)
+        else:
+            out.append(a if side == "long" else b)
+    return out
+
+
+def worst_qty(spec: GridSpec, price: float) -> float:
+    """Объём ячейки, при котором номинал всех ячеек по ценам их входа ровно
+    равен investment × leverage: маржа не превышает вложения ни в каком
+    состоянии сетки, и в лонг-сетке бюджет не простаивает."""
+    total = sum(entry_prices(spec, price))
+    return spec.investment * spec.leverage / total if total > 0 else 0.0
 
 
 # ── состояние бота ───────────────────────────────────────────────────────────
@@ -112,6 +183,7 @@ class GridState:
     last_price: float = 0.0
     bars: int = 0
     tick: int = 0            # номер текущей свечи для run_bar
+    funding: float = 0.0     # фондирование: плюс — заплачено, минус — получено
 
     # позиция в контрактах (+лонг / −шорт) и её стоимость
     def position(self) -> float:
@@ -135,6 +207,7 @@ class GridState:
             "unrealized": round(self.unrealized(p), 6), "fees": round(self.fees, 6),
             "equity": round(self.equity(p), 6),
             "return_pct": round((self.equity(p) / self.spec.investment - 1.0) * 100.0, 4),
+            "funding": round(self.funding, 6),
             "round_trips": self.round_trips, "fills": self.fills,
             "position_qty": round(self.position(), 10),
             "max_drawdown_pct": round(self.max_drawdown * 100.0, 4),
@@ -147,20 +220,13 @@ def start(spec: GridSpec, price: float) -> GridState:
     spec.validate()
     lv = levels(spec)
     n = len(lv) - 1
-    # одинаковое количество на ячейку: номинал всей сетки ≈ investment·leverage
-    mid = sum((lv[i] + lv[i + 1]) / 2 for i in range(n)) / n
-    qty = spec.investment * spec.leverage / (n * mid)
+    # одинаковое количество на ячейку; номинал по ценам входа = investment·leverage
+    qty = float(spec.cell_qty) if spec.cell_qty is not None else worst_qty(spec, price)
     cells: list[Cell] = []
     st = GridState(spec=spec, cells=cells, start_price=price, last_price=price)
     for i in range(n):
         a, b = lv[i], lv[i + 1]
-        if spec.mode == "long":
-            side = "long"
-        elif spec.mode == "short":
-            side = "short"
-        else:
-            side = "long" if b <= price else "short" if a >= price else (
-                "long" if price - a >= b - price else "short")
+        side = _cell_side(spec, a, b, price)
         c = Cell(a=a, b=b, side=side, qty=qty)
         # стартовая позиция: лонг-сетка держит ячейки выше цены, шорт — ниже
         if spec.mode == "long" and a >= price:
@@ -214,6 +280,27 @@ def _move(st: GridState, p0: float, p1: float) -> None:
             _fill(st, c, c.b, opening=(c.side == "short"))
 
 
+def settle_funding(st: GridState, price: float, rate_pct: float) -> float:
+    """Расчёт фондирования по чистой позиции: ставка в % за период; при ставке
+    > 0 лонг платит, шорт получает. Возвращает списанное (плюс — расход)."""
+    if st.stopped or not rate_pct:
+        return 0.0
+    amount = st.position() * price * float(rate_pct) / 100.0
+    st.realized -= amount
+    st.funding += amount
+    return amount
+
+
+FUNDING_PERIOD_MS = 8 * 3_600_000
+
+
+def settlements_between(prev_ts: int | None, ts: int, period_ms: int = FUNDING_PERIOD_MS) -> int:
+    """Сколько расчётов (k·период от 00:00 UTC) попало в (prev_ts, ts]."""
+    if prev_ts is None or ts <= prev_ts or period_ms <= 0:
+        return 0
+    return int(ts // period_ms - prev_ts // period_ms)
+
+
 def _close_all(st: GridState, price: float, reason: str) -> None:
     sp = st.spec
     for c in st.cells:
@@ -257,11 +344,32 @@ def _risk_points(st: GridState, p0: float, p1: float) -> list[float]:
     return sorted(pts, key=lambda x: abs(x - p0))
 
 
+def _gap(st: GridState, p0: float, p1: float) -> bool:
+    """Разрыв p0 → p1 между свечами. Уровни внутри исполняются; стоп, через
+    который цена перепрыгнула, закрывает всё по цене после разрыва — по уровню
+    стопа там исполниться было нечем. True — бот остановлен."""
+    sp = st.spec
+    lo, hi = min(p0, p1), max(p0, p1)
+    for s, reason in ((sp.stop_lower, "stop_lower"), (sp.stop_upper, "stop_upper")):
+        if s is not None and lo < s < hi:
+            _move(st, p0, s)
+            _close_all(st, p1, reason)
+            st.last_price = p1
+            return True
+    _move(st, p0, p1)
+    if _check_risk(st, p1):
+        st.last_price = p1
+        return True
+    return False
+
+
 def run_bar(st: GridState, o: float, h: float, lo: float, c: float) -> None:
     """Прогнать одну свечу. После стопа бот стоит."""
     if st.stopped:
         return
     st.tick += 1
+    if st.last_price > 0 and o != st.last_price and _gap(st, st.last_price, o):
+        return
     pts = _path(o, h, lo, c)
     for p0, p1 in zip(pts, pts[1:]):
         cur = p0
@@ -283,12 +391,19 @@ def run_bar(st: GridState, o: float, h: float, lo: float, c: float) -> None:
         st.max_drawdown = max(st.max_drawdown, 1.0 - eq / st.peak_equity)
 
 
-def run(spec: GridSpec, candles: list) -> GridState:
-    """Сетка от открытия первой свечи до конца данных или до стопа."""
+def run(spec: GridSpec, candles: list, *, funding_rate_pct: float = 0.0) -> GridState:
+    """Сетка от открытия первой свечи до конца данных или до стопа. Фондирование —
+    на каждом расчёте (00/08/16 UTC) между временем старта и открытием свечи."""
     if not candles:
         raise ValueError("no candles")
     st = start(spec, float(candles[0][1]))
+    prev_ts = int(candles[0][0])
     for cd in candles:
+        ts = int(cd[0])
+        if funding_rate_pct:
+            for _ in range(settlements_between(prev_ts, ts)):
+                settle_funding(st, float(cd[1]), funding_rate_pct)
+        prev_ts = ts
         st.bars += 1
         run_bar(st, float(cd[1]), float(cd[2]), float(cd[3]), float(cd[4]))
         if st.stopped:
@@ -299,8 +414,15 @@ def run(spec: GridSpec, candles: list) -> GridState:
 def spec_dict(spec: GridSpec) -> dict:
     d = asdict(spec)
     d["step_pct"] = round(step_pct(spec), 4)
+    d["min_step_pct"] = round(min_step_pct(spec), 4)
     d["profit_per_grid_pct"] = round(profit_per_grid_pct(spec), 4)
     return d
+
+
+def spec_from_dict(d: dict) -> GridSpec:
+    """GridSpec из сохранённого словаря: лишние ключи (step_pct …) отбрасываются,
+    отсутствующие у старых ботов поля берут значения по умолчанию."""
+    return GridSpec(**{k: d[k] for k in GridSpec.__dataclass_fields__ if k in d})
 
 
 # ── авто-параметры (как «AI-параметры» OKX, но без подглядывания вперёд) ─────
@@ -353,7 +475,8 @@ def auto_spec(history: list, *, price: float, mode: str = "neutral", investment:
 
 def walk_forward(candles: list, *, bar_minutes: int = 5, fit_hours: float = 168.0,
                  run_hours: float = 48.0, mode: str = "neutral", leverage: float = 3.0,
-                 investment: float = 100.0, cooldown_hours: float = 4.0, **auto_kw) -> dict:
+                 investment: float = 100.0, cooldown_hours: float = 4.0,
+                 funding_rate_pct: float = 0.0, **auto_kw) -> dict:
     """Последовательные сетки: каждая подбирается по fit_hours свечей до старта,
     живёт до стопа или run_hours, после стопа — пауза cooldown_hours.
 
@@ -371,7 +494,7 @@ def walk_forward(candles: list, *, bar_minutes: int = 5, fit_hours: float = 168.
             i += run_n
             continue
         seg = candles[i:i + run_n]
-        st = run(spec, seg)
+        st = run(spec, seg, funding_rate_pct=funding_rate_pct)
         stopped_early = st.stopped is not None
         if not stopped_early:  # горизонт кончился — закрыть по рынку, как перезапуск сетки
             _close_all(st, float(seg[-1][4]), "horizon")
@@ -408,6 +531,8 @@ def walk_forward(candles: list, *, bar_minutes: int = 5, fit_hours: float = 168.
 
     return {
         "mode": mode, "leverage": leverage, "grids_run": len(out),
+        "funding_rate_pct": funding_rate_pct,
+        "funding_total": round(sum(float(g.get("funding") or 0.0) for g in out), 6),
         "alpha_beta": fit(out), "alpha_beta_halves": [fit(out[:h]), fit(out[h:])],
         "mean_return_pct": m(rets), "mean_return_pct_halves": [m(rets[:h]), m(rets[h:])],
         "compounded_return_pct": round((total - 1.0) * 100.0, 4),

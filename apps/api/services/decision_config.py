@@ -194,6 +194,9 @@ def snapshot(
             "tp_reach_mode": str(_g("TP_REACH_MODE", "shadow")).lower(),
             # (#momentum-late-2026-09-12) Гейт импульса по тренду на входе.
             "momentum_gate_mode": str(_g("MOMENTUM_GATE_MODE", "shadow")).lower(),
+            # (#session-gate-2026-12-17) Окна входа по времени (asia, sun_mon).
+            "session_gate_mode": str(_g("SESSION_GATE_MODE", "shadow")).lower(),
+            "session_gate_parts": str(_g("SESSION_GATE_PARTS", "asia,sun_mon")),
             # 24.08.2026: `tp_reach_max_ratio` снят вместе с самим отношением.
             # Порог частоты выводится из RR сделки и осью конфига не является —
             # осью остаётся запас к нему.

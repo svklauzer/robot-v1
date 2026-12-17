@@ -174,6 +174,10 @@ def engine(monkeypatch):
     ge.GridV2Engine._inst = None
     monkeypatch.setattr(ge.GridV2Engine, "_load", lambda self: None)
     monkeypatch.setattr(ge.GridV2Engine, "_save", lambda self: None)
+    # (#grid-v2-hardening-2026-12-17) механика ячеек проверяется отдельно от
+    # конверта капитала: бюджет — запрошенное вложение (или 100 USDT)
+    monkeypatch.setattr(ge.GridV2Engine, "budget",
+                        lambda self, requested=None: {"budget_usdt": float(100.0 if requested is None else requested)})
     e = ge.GridV2Engine(market=_FakeMkt(100.0))
     yield e
     ge.GridV2Engine._inst = None

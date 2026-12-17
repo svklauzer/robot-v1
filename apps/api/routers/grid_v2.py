@@ -15,6 +15,20 @@ def _fees() -> dict:
             "taker_fee": float(getattr(settings, "FUTURES_TAKER_FEE", 0.0005))}
 
 
+def _funding_pct(symbol: str) -> float:
+    """(#grid-v2-hardening-2026-12-17) Ставка фондирования для бэктеста: средняя
+    наблюдаемая по свопу символа, без наблюдений — FUNDING_FALLBACK_RATE_PCT.
+    Постоянная ставка — приближение: знак ставки и позиции сетки меняются с
+    трендом, но без неё бэктест молча считал удержание бесплатным."""
+    from services import funding_cost
+    from services.market_routing import _swap_symbol
+
+    rate = funding_cost.observed_rate_pct(_swap_symbol(symbol))
+    if rate is None:
+        rate = funding_cost.observed_rate_pct(symbol)
+    return float(rate if rate is not None else getattr(settings, "FUNDING_FALLBACK_RATE_PCT", 0.01))
+
+
 def _symbols(raw: str | None) -> list[str]:
     src = raw or getattr(settings, "GRID_SYMBOLS", "BTC/USDT,ETH/USDT,SOL/USDT")
     return [s.strip() for s in str(src).split(",") if s.strip()]
@@ -47,7 +61,8 @@ def grid_v2_backtest(symbol: str = "BTC/USDT", days: float = 60.0, mode: str = "
         raise HTTPException(503, f"мало свечей: {len(candles)}")
     rep = grid_v2.walk_forward(candles, mode=mode, leverage=min(max(leverage, 1.0), 20.0),
                                fit_hours=fit_hours, run_hours=run_hours,
-                               range_quantile=range_quantile, min_step_pct=min_step_pct, **_fees())
+                               range_quantile=range_quantile, min_step_pct=min_step_pct,
+                               funding_rate_pct=_funding_pct(symbol), **_fees())
     rep["symbol"], rep["candles"] = symbol, len(candles)
     rep["grids"] = rep["grids"] if details else [{k: g[k] for k in _GRID_FIELDS} for g in rep["grids"]]
     return rep
@@ -75,7 +90,8 @@ def grid_v2_compare(symbols: str | None = None, days: float = 60.0, leverages: s
         for m in mds:
             for lev in levs:
                 rep = grid_v2.walk_forward(candles, mode=m, leverage=lev, fit_hours=fit_hours,
-                                           run_hours=run_hours, **_fees())
+                                           run_hours=run_hours, funding_rate_pct=_funding_pct(sym),
+                                           **_fees())
                 rep.pop("grids", None)
                 out["results"].append({"symbol": sym, **rep})
     return out
@@ -115,7 +131,9 @@ def grid_v2_state():
 @router.get("/preview", dependencies=[Depends(require_owner_action)])
 def grid_v2_preview(symbol: str = "BTC/USDT", mode: str = "neutral", leverage: float | None = None,
                     investment: float | None = None):
-    """Авто-параметры по прошлым 7 суткам: диапазон, число сеток, шаг, стопы."""
+    """Авто-параметры по прошлым 7 суткам: диапазон, число сеток, шаг, стопы —
+    под бюджет конверта и минимумы площадки. sizing.blocked — почему сетку
+    открыть нельзя (spec тогда null)."""
     try:
         return _engine().preview(symbol, mode=mode, leverage=leverage, investment=investment)
     except ValueError as exc:

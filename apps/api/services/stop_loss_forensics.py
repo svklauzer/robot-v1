@@ -232,6 +232,9 @@ _CATEGORICAL: tuple[tuple[str, str], ...] = (
     ("tp_reach.would_block", "гейт достижимости остановил бы"),
     # (#momentum-late-2026-09-12) Вердикт гейта импульса по тренду — и в тени.
     ("momentum_gate.would_block", "импульс по тренду на входе"),
+    # (#session-gate-2026-12-17) Окна входа по времени — и в тени.
+    ("session_gate.asia", "вход в 00–08 UTC"),
+    ("session_gate.sun_mon", "вход в вс или пн UTC"),
     ("performance_guard.reason", "вердикт performance guard"),
 )
 

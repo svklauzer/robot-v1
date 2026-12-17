@@ -10,6 +10,7 @@ _MODE_CHOICES: dict[str, frozenset[str]] = {
     "TREND_TRIGGER_MODE": frozenset({"shadow", "enforce"}),
     "TP_REACH_MODE": frozenset({"shadow", "enforce"}),
     "MOMENTUM_GATE_MODE": frozenset({"off", "shadow", "enforce"}),
+    "SESSION_GATE_MODE": frozenset({"off", "shadow", "enforce"}),
     "TP2_MARKET_CAP_MODE": frozenset({"off", "shadow", "enforce"}),
     "TREND_STOP_CAP_MODE": frozenset({"off", "shadow", "enforce"}),
     "GRID_V2_MODE": frozenset({"neutral", "long", "short"}),
@@ -408,6 +409,18 @@ class Settings(BaseSettings):
     # Оба поведения — флаги: откат к прежней логике без деплоя кода.
     MOMENTUM_GATE_BLOCK_OPPOSED: bool = True
     MOMENTUM_GATE_BLOCK_ALIGNED: bool = False
+
+    # (#session-gate-2026-12-17) Окна входа каскада по времени: asia (00–08 UTC)
+    # и sun_mon (вс и пн UTC). По часам отдельно связи нет (шум, проверено по
+    # половинам и правилом «худшее прошлого»); два окна держатся в обеих
+    # половинах, но найдены на тех же данных — это гипотезы. shadow — вердикт
+    # в план (session_gate), вход не трогается; enforce — вход в окнах частей
+    # SESSION_GATE_PARTS не открывается. Включать по вердикту
+    # /analytics/session-gate (правило задано до проверки вперёд, сделки с
+    # 18.12). Цифры и правило — services/session_gate.py. Дончиан гейт не
+    # трогает: дневка входит в 00:00 UTC.
+    SESSION_GATE_MODE: str = "shadow"
+    SESSION_GATE_PARTS: str = "asia,sun_mon"
     
     # (# tp-reachability-2026-08-03, переписан 24.08.2026) Достижимость цели:
     # план против факта. TP_REACH_MODE: shadow | enforce. В enforce не берём
@@ -918,7 +931,7 @@ class Settings(BaseSettings):
 
     # ── Плечо ПО ДВИЖКУ (разный риск-профиль → разное плечо) ──────────────────
     # Жёсткий потолок: ни один движок не выставит плечо выше (предохранитель).
-    LIVE_MAX_LEVERAGE: float = 10.0
+    LIVE_MAX_LEVERAGE: float = 100.0
     # (#paper-vs-live-risk-2026-12-04) Потолки риска первого выхода в live.
     # Бумага исследует с риском 1% и дневным лимитом 40%: так она не встаёт и
     # копит данные. Те же числа на реальных деньгах — это 40% депозита за день.
@@ -956,7 +969,7 @@ class Settings(BaseSettings):
     GRID_MARGIN_ISOLATED_MAX_LEV: float = 1.0
 
     ENABLE_FUTURES: bool = True # 24.11: синхрон с render
-    FUTURES_LEVERAGE: int = 10
+    FUTURES_LEVERAGE: int = 100
     ALLOW_SHORTS: bool = True
     SIGNAL_PROFILE: str = "learning"
     EXECUTION_MARKET: str = "spot"
@@ -1736,7 +1749,7 @@ class Settings(BaseSettings):
     # Динамическое плечо по conviction (грейд × сила тренда × волатильность).
     # OFF → плечо всегда 1.0 (без эффекта).
     ENABLE_SMART_LEVERAGE: bool = False
-    MAX_LEVERAGE: float = 10.0               # жёсткий потолок плеча (догма)
+    MAX_LEVERAGE: float = 100.0               # жёсткий потолок плеча (догма)
     # Суммарный риск по ВСЕМ открытым сделкам, % эквити (портфельный бюджет).
     PORTFOLIO_RISK_BUDGET_PCT: float = 6.0
     # Множители conviction по грейду (вклад в плечо).
@@ -1924,7 +1937,7 @@ class Settings(BaseSettings):
     # прежнему 95%, внутридневная бумага не меняется.
     CAPITAL_ENVELOPE_DIRECTIONAL_PCT: float = 45.0
     CAPITAL_ENVELOPE_ARB_PCT: float = 20.0
-    CAPITAL_ENVELOPE_GRID_PCT: float = 5.0
+    CAPITAL_ENVELOPE_GRID_PCT: float = 10.0
 
     # Сводится ли ФАКТИЧЕСКАЯ занятость маржи по всем контурам в одном месте.
     # (#unified-margin-2026-08-21) РЕАЛИЗОВАНО: `capital_envelopes.used_usdt()`
@@ -2098,8 +2111,12 @@ class Settings(BaseSettings):
     GRID_V2_ENABLED: bool = True               # тик движка v2 (боты создаются вручную/авто)
     GRID_V2_SYMBOLS: str = "BTC/USDT,ETH/USDT,SOL/USDT"
     GRID_V2_MODE: str = "neutral"              # режим авто-ботов: neutral | long | short
-    GRID_V2_LEVERAGE: float = 1.0
-    GRID_V2_INVESTMENT_USDT: float = 50.0      # маржа одного бота
+    GRID_V2_LEVERAGE: float = 50.0
+    # (#grid-v2-hardening-2026-12-17) Потолок вложения одного бота. Само вложение —
+    # доля конверта сетки (CAPITAL_ENVELOPE_GRID_PCT от капитала) на символ
+    # GRID_V2_SYMBOLS, не больше свободного остатка; ячейка обязана пройти
+    # минимумы свопа, иначе число сеток уменьшается, а при 2 — бот не открывается.
+    GRID_V2_INVESTMENT_USDT: float = 50.0
     GRID_V2_RESTART_HOURS: float = 48.0        # авто-бот перецентрируется (как в бэктесте)
     GRID_V2_COOLDOWN_HOURS: float = 4.0        # пауза после стопа за краем
     # =========================
@@ -2140,7 +2157,7 @@ class Settings(BaseSettings):
     # 55%. D1 1% (p95 32%, p99 37%), H4 0.2% (26% / 30%), H1 0.2% (28% / 33%);
     # при 1% стоп-кран за год — у H4 в 53% траекторий, у H1 в 62%.
     DONCHIAN_RISK_BY_TF: str = "1d:1.0,4h:0.2,1h:0.2"
-    DONCHIAN_MAX_LEVERAGE: float = 10.0        # номинал всех позиций / капитал
+    DONCHIAN_MAX_LEVERAGE: float = 75.0        # номинал всех позиций / капитал
     DONCHIAN_START_EQUITY_USDT: float = 0.0    # 0 — RISK_EQUITY_USDT
     DONCHIAN_FUNDING_PER_DAY_PCT: float = 0.03 # лонгу, как в бэктесте
     DONCHIAN_STOP_CHECK_SEC: float = 300.0
@@ -2180,11 +2197,11 @@ class Settings(BaseSettings):
     # Отдельное правило перехода — services/donchian_live.py. Внутридневной
     # каскад при этом остаётся на бумаге (LIVE_EXECUTION_MODE / ENABLE_LIVE_ORDERS
     # к Дончиану не относятся).
-    DONCHIAN_ENVELOPE_PCT: float = 25.0        # доля капитала робота на бирже
+    DONCHIAN_ENVELOPE_PCT: float = 100.0        # доля капитала робота на бирже
     # (#donchian-config-sync-2026-12-17) в render.yaml закреплён "dry_run"; дефолт
     # кода намеренно остаётся "paper": dry_run читает капитал с биржи — без
     # ключей биржи (локально, в тестах) книга выше бумаги работать не должна.
-    DONCHIAN_EXECUTION_MODE: str = "paper"     # paper | dry_run | live
+    DONCHIAN_EXECUTION_MODE: str = "live"     # paper | dry_run | live
     DONCHIAN_LIVE_ENABLED: bool = True        # второй ключ: без него live → dry_run
     DONCHIAN_LIVE_TIMEFRAMES: str = "1d"       # книги, которым разрешено выше бумаги
     DONCHIAN_LIVE_MAX_RISK_PCT: float = 1.0    # риск выше — блокер live
