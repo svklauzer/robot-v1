@@ -35,6 +35,7 @@ def eng(monkeypatch):
     monkeypatch.setattr(settings, "DONCHIAN_SYMBOLS", "A/USDT", raising=False)
     monkeypatch.setattr(settings, "DONCHIAN_START_EQUITY_USDT", 1000.0, raising=False)
     monkeypatch.setattr(settings, "DONCHIAN_RISK_PCT", 2.0, raising=False)
+    monkeypatch.setattr(settings, "DONCHIAN_RISK_BY_TF", "", raising=False)
     monkeypatch.setattr(settings, "DONCHIAN_STOP_CHECK_SEC", 0.0, raising=False)
     yield
     de.DonchianEngine._inst = None

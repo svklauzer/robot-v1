@@ -337,7 +337,7 @@ def cfg(monkeypatch):
     monkeypatch.setattr(de.DonchianBook, "_save", lambda self: None)
     monkeypatch.setattr(de.DonchianBook, "_cost_pct", staticmethod(lambda s: 0.0))
     for k, v in {"DONCHIAN_SYMBOLS": "A/USDT", "DONCHIAN_EXTRA_SYMBOLS": "", "DONCHIAN_TIMEFRAMES": "4h",
-                 "DONCHIAN_START_EQUITY_USDT": 1000.0, "DONCHIAN_RISK_PCT": 1.0, "DONCHIAN_FILTERS": "",
+                 "DONCHIAN_START_EQUITY_USDT": 1000.0, "DONCHIAN_RISK_PCT": 1.0, "DONCHIAN_RISK_BY_TF": "", "DONCHIAN_FILTERS": "",
                  "DONCHIAN_STOP_CHECK_SEC": 0.0, "DONCHIAN_EXECUTION_MODE": "paper",
                  "DONCHIAN_MAX_LATE_ENTRY_HOURS": 6.0, "DONCHIAN_EXITS": "", "DONCHIAN_WFO_APPLY": "4h",
                  "DONCHIAN_LIVE_TIMEFRAMES": "1d", "DONCHIAN_STOP_ATR": 2.0}.items():
@@ -535,8 +535,13 @@ def test_book_above_paper_switches_a_side_only_on_its_accept(cfg):
     book.wfo["base"]["sides"]["long"]["verdict"] = "accept"
     assert book.params_for("base", "long")["exit"] == "at10_20_20_10", "ступенчатый умеет live"
     assert book.params_for("base", "short") is None, "у шорта свой вердикт — reject"
-    # деньги: лонг — по ячейке подбора, шорт — по правилу 07.12
+    # деньги: лонг — по ячейке подбора, шорт — по правилу 07.12 и только с
+    # accept своей стороны у опорной клетки (#donchian-sides-money-2026-12-17)
     book.validation = {"base": {"none": {"verdict": "accept", "rule": de.rule_params(), "symbols": ["A/USDT"]}}}
+    assert not dl.cell_validated(book, "A/USDT", "short"), "без вердикта стороны правило 07.12 — бумага"
+    book.wfo["base"]["refs"] = {"rule_0712": {"cell": "n20.channel.ema0.adx0.chop0",
+                                              "long": {"verdict": {"verdict": "accept"}},
+                                              "short": {"verdict": {"verdict": "accept"}}}}
     assert not dl.cell_validated(book, "A/USDT", "long") and dl.cell_validated(book, "A/USDT", "short")
     book.validation["base"]["wfo_long"] = {"verdict": "accept", "rule": de.cell_rule("wfo_long"),
                                            "symbols": ["A/USDT"]}

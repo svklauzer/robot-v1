@@ -179,7 +179,7 @@ def cfg(monkeypatch):
     monkeypatch.setattr(de.DonchianBook, "_save", lambda self: None)
     monkeypatch.setattr(de.DonchianBook, "_cost_pct", staticmethod(lambda s: 0.0))
     for k, v in {"DONCHIAN_SYMBOLS": "A/USDT", "DONCHIAN_EXTRA_SYMBOLS": "", "DONCHIAN_TIMEFRAMES": "4h",
-                 "DONCHIAN_START_EQUITY_USDT": 1000.0, "DONCHIAN_RISK_PCT": 1.0, "DONCHIAN_FILTERS": "",
+                 "DONCHIAN_START_EQUITY_USDT": 1000.0, "DONCHIAN_RISK_PCT": 1.0, "DONCHIAN_RISK_BY_TF": "", "DONCHIAN_FILTERS": "",
                  "DONCHIAN_STOP_CHECK_SEC": 0.0, "DONCHIAN_EXECUTION_MODE": "paper",
                  "DONCHIAN_MAX_LATE_ENTRY_HOURS": 6.0, "DONCHIAN_EXITS": ""}.items():
         monkeypatch.setattr(settings, k, v, raising=False)
@@ -261,13 +261,17 @@ def test_money_needs_the_verdict_of_the_exit_the_book_trades(cfg, monkeypatch):
     monkeypatch.setattr(dl, "_kill_switch_on", lambda: False)
     book = de.DonchianBook("4h", Market({}, {}))
     book.validation = {"base": {"none": {"verdict": "accept", "rule": de.rule_params(), "symbols": ["A/USDT"]}}}
+    # (#donchian-sides-money-2026-12-17) правило 07.12 — ещё и вердикт каждой стороны
+    book.wfo = {"base": {"grid": de.WFO_GRID_ID, "refs": {"rule_0712": {
+        "cell": "n20.channel.ema0.adx0.chop0", "long": {"verdict": {"verdict": "accept"}},
+        "short": {"verdict": {"verdict": "accept"}}}}}}
     assert dl.validated_groups(book) == ["base"]
     monkeypatch.setattr(settings, "DONCHIAN_EXITS", "4h:tp2r", raising=False)
     assert dl.validated_groups(book) == [], "accept правила с каналом не открывает выход tp2r"
     book.validation["base"]["none+tp2r"] = {"verdict": "accept", "rule": de.rule_params(), "symbols": ["A/USDT"]}
     assert dl.validated_groups(book) == [], "вердикт без чисел выхода не про эту ячейку"
     book.validation["base"]["none+tp2r"]["rule"] = de.cell_rule("none+tp2r")
-    assert dl.validated_groups(book) == ["base"]
+    assert dl.validated_groups(book) == [], "у ячейки tp2r нет замера по сторонам — выше бумаги не идёт"
     assert de.cell_rule("none+tp2r")["tp_r"] == de.TP_R and de.cell_rule("none+intrabar") == de.rule_params()
     assert any("tp2r в live пока не поддержан" in b for b in dl.live_blockers(book))
 

@@ -141,7 +141,7 @@ def cfg(monkeypatch):
     monkeypatch.setattr(de.DonchianBook, "_cost_pct", staticmethod(lambda s: 0.1))
     values = {
         "DONCHIAN_SYMBOLS": SYM, "DONCHIAN_EXTRA_SYMBOLS": "B/USDT", "DONCHIAN_TIMEFRAMES": "1d",
-        "DONCHIAN_START_EQUITY_USDT": 1000.0, "DONCHIAN_RISK_PCT": 1.0, "DONCHIAN_LIVE_MAX_RISK_PCT": 1.0,
+        "DONCHIAN_START_EQUITY_USDT": 1000.0, "DONCHIAN_RISK_PCT": 1.0, "DONCHIAN_RISK_BY_TF": "", "DONCHIAN_LIVE_MAX_RISK_PCT": 1.0,
         "DONCHIAN_STOP_CHECK_SEC": 0.0, "DONCHIAN_MAX_LEVERAGE": 10.0, "LIVE_MAX_LEVERAGE": 10.0,
         "DONCHIAN_ENVELOPE_PCT": 25.0, "DONCHIAN_EXECUTION_MODE": "live", "DONCHIAN_LIVE_ENABLED": True,
         "DONCHIAN_LIVE_TIMEFRAMES": "1d", "DONCHIAN_MARGIN_MODE": "isolated", "DONCHIAN_LIQ_BUFFER_STOPS": 1.5,
@@ -157,9 +157,23 @@ def cfg(monkeypatch):
     de._BOOKS.clear()
 
 
+def _sides(book, long="accept", short="accept", group="base"):
+    """Вердикты сторон правила 07.12 у опорной клетки подбора
+    (#donchian-sides-money-2026-12-17): без них сторона на правиле 07.12 выше
+    бумаги не идёт."""
+    book.wfo = dict(book.wfo or {})
+    book.wfo[group] = {"grid": de.WFO_GRID_ID,
+                       "refs": {"rule_0712": {"cell": "n20.channel.ema0.adx0.chop0",
+                                              "long": {"verdict": {"verdict": long}},
+                                              "short": {"verdict": {"verdict": short}}}}}
+    return book
+
+
 def _ready(book, evidence=3):
-    """Ячейка base прошла проверку на SYM, dry_run дал чистые входы."""
+    """Ячейка base прошла проверку на SYM (обе стороны и каждая отдельно),
+    dry_run дал чистые входы."""
     book.validation = {"base": {"none": {"verdict": "accept", "rule": de.rule_params(), "symbols": [SYM]}}}
+    _sides(book)
     book.live_state["dry_run"] = [{"kind": "entry", "would_reject": None, "sizing_source": "exchange"}
                                   for _ in range(evidence)]
     return book

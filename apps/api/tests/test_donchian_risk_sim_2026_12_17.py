@@ -293,3 +293,50 @@ def test_risk_sim_endpoint_is_registered():
 
     paths = {getattr(r, "path", "") for r in analytics.router.routes}
     assert any(p.endswith("/donchian-risk-sim") for p in paths)
+
+
+# ── в деньги — только сторона со своим accept (#donchian-sides-money-2026-12-17) ──
+
+def _rule_0712(book, long, short, grid=None, cell="n20.channel.ema0.adx0.chop0"):
+    book.validation = {"base": {"none": {"verdict": "accept", "rule": de.rule_params(), "symbols": ["A/USDT"]}}}
+    book.wfo = {"base": {"grid": grid or de.WFO_GRID_ID,
+                         "refs": {"rule_0712": {"cell": cell, "long": {"verdict": {"verdict": long}},
+                                                "short": {"verdict": {"verdict": short}}}}}}
+    return book
+
+
+def test_rule_0712_side_goes_above_paper_only_with_its_own_accept(cfg, monkeypatch):
+    monkeypatch.setattr(settings, "DONCHIAN_EXECUTION_MODE", "dry_run", raising=False)
+    monkeypatch.setattr(settings, "DONCHIAN_LIVE_TIMEFRAMES", "4h", raising=False)
+    book = _rule_0712(de.DonchianBook("4h", Market({}, {})), "accept", "reject")
+    assert dl.rule_side_verdict(book, "base", "long") == "accept"
+    assert dl.entry_mode(book, "A/USDT", "long") == "dry_run"
+    assert dl.entry_mode(book, "A/USDT", "short") == "paper", "шорт без своего accept — бумага"
+    assert dl.validated_groups(book) == ["base"]
+
+    book.wfo = {}
+    assert dl.entry_mode(book, "A/USDT", "long") == "paper", "замера сторон нет — бумага"
+    _rule_0712(book, "accept", "accept", grid="wfo-old")
+    assert dl.entry_mode(book, "A/USDT", "long") == "paper", "замер со старой сеткой не в счёт"
+    _rule_0712(book, "accept", "accept", cell="n55.channel.ema0.adx0.chop0")
+    assert dl.rule_side_verdict(book, "base", "long") is None, "опорная клетка — не правило книги"
+    _rule_0712(book, "accept", "accept")
+    monkeypatch.setattr(settings, "DONCHIAN_ENTRY_N", 55, raising=False)
+    assert dl.rule_side_verdict(book, "base", "long") is None and dl.validated_groups(book) == []
+
+
+def test_blueprint_pins_the_risk_by_timeframe_of_the_code():
+    from pathlib import Path
+
+    from core.config import Settings
+
+    text = (Path(__file__).resolve().parents[3] / "render.yaml").read_text(encoding="utf-8")
+    lines = text.splitlines()
+    i = next(n for n, s in enumerate(lines) if s.strip() == "- key: DONCHIAN_RISK_BY_TF")
+    value = lines[i + 1].split("value:", 1)[1].strip().strip('"')
+    default = Settings.model_fields["DONCHIAN_RISK_BY_TF"].default
+    assert value == default, "render.yaml и дефолт кода — одно число"
+    cap = Settings.model_fields["DONCHIAN_LIVE_MAX_RISK_PCT"].default
+    for part in default.split(","):
+        tf, _, pct = part.partition(":")
+        assert tf in de.TF_MS and 0 < float(pct) <= cap, part

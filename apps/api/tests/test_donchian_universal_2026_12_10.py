@@ -45,7 +45,7 @@ def cfg(monkeypatch):
     monkeypatch.setattr(de.DonchianBook, "_save", lambda self: None)
     monkeypatch.setattr(de.DonchianBook, "_cost_pct", staticmethod(lambda s: 0.1))
     for k, v in {"DONCHIAN_SYMBOLS": "A/USDT", "DONCHIAN_EXTRA_SYMBOLS": "", "DONCHIAN_TIMEFRAMES": "1d,4h",
-                 "DONCHIAN_START_EQUITY_USDT": 1000.0, "DONCHIAN_RISK_PCT": 1.0, "DONCHIAN_FILTERS": "",
+                 "DONCHIAN_START_EQUITY_USDT": 1000.0, "DONCHIAN_RISK_PCT": 1.0, "DONCHIAN_RISK_BY_TF": "", "DONCHIAN_FILTERS": "",
                  "DONCHIAN_STOP_CHECK_SEC": 0.0, "DONCHIAN_EXECUTION_MODE": "paper",
                  "DONCHIAN_MAX_LATE_ENTRY_HOURS": 6.0}.items():
         monkeypatch.setattr(settings, k, v, raising=False)

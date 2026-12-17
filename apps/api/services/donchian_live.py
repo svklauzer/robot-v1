@@ -118,13 +118,49 @@ def live_timeframes() -> list[str]:
     return [tf for tf in active_timeframes() if configured_mode(tf) != "paper"]
 
 
+REF_RULE = "rule_0712"
+
+
+def rule_side_verdict(book, group: str, side: str) -> str | None:
+    """(#donchian-sides-money-2026-12-17) Вердикт стороны у опорной клетки
+    правила 07.12 в последнем подборе книги с текущей сеткой — если клетка ровно
+    то правило, которым торгует книга (вариант без фильтра, вход по закрытию,
+    выход по каналу, те же каналы, ATR и стоп). Иначе None: замера этой стороны
+    нет."""
+    from services import donchian_tf_test as tt
+    from services import htf_trend_test as H
+    from services.donchian_engine import WFO_GRID_ID, cell_key, exit_n_of, parse_params, rule_params
+
+    if getattr(book, "cell_key", None) != cell_key("none", "close", "channel"):
+        return None
+    w = (getattr(book, "wfo", None) or {}).get(group) or {}
+    if w.get("grid") != WFO_GRID_ID:
+        return None
+    ref = (w.get("refs") or {}).get(REF_RULE) or {}
+    p = parse_params(ref.get("cell"))
+    if p is None or p["exit"] != "channel" or p["ema"] or p["adx"] or p["chop"]:
+        return None
+    want = {"entry_n": int(p["n"]), "exit_n": int(exit_n_of(p["n"])), "atr_n": int(tt.ATR_N),
+            "stop_atr": float(H.STOP_ATR)}
+    if rule_params() != want:
+        return None
+    return ((ref.get(side) or {}).get("verdict") or {}).get("verdict")
+
+
 def _accepted_cells(book) -> dict[tuple[str, str], list[str]]:
     """(группа, сторона) → символы, на которых ячейка, которой торгует эта
     сторона, прошла проверку с теми же параметрами правила. Сторона на
     настройках подбора — ячейка wfo_long / wfo_short (#donchian-wfo-2026-12-16),
     иначе — вариант книги (правило 07.12, обе стороны одной ячейкой). Запись без
     списка символов (формат до вечера 10.12) не считается: неизвестно, на чём
-    она измерена."""
+    она измерена.
+
+    (#donchian-sides-money-2026-12-17) Вердикт правила 07.12 — один на обе
+    стороны, а по отдельности стороны ведут себя по-разному (D1 base, подбор
+    16.12: лонг accept, шорт reject, +0.05R). Поэтому сторона на правиле 07.12
+    идёт выше бумаги, только если и её собственный вердикт у опорной клетки
+    подбора — accept (rule_side_verdict); без такого замера сторона торгует на
+    бумаге."""
     from services.donchian_engine import cell_rule
 
     out: dict[tuple[str, str], list[str]] = {}
@@ -132,8 +168,11 @@ def _accepted_cells(book) -> dict[tuple[str, str], list[str]]:
         for side in ("long", "short"):
             key = book.cell_key_for(group, side) if hasattr(book, "cell_key_for") else book.cell_key
             v = (by_variant or {}).get(key) or {}
-            if v.get("verdict") == "accept" and v.get("rule") == cell_rule(key) and v.get("symbols"):
-                out[(group, side)] = list(v["symbols"])
+            if not (v.get("verdict") == "accept" and v.get("rule") == cell_rule(key) and v.get("symbols")):
+                continue
+            if not str(key).startswith("wfo_") and rule_side_verdict(book, group, side) != "accept":
+                continue
+            out[(group, side)] = list(v["symbols"])
     return out
 
 
