@@ -535,6 +535,23 @@ def analytics_donchian_wfo(tf: str = "1d", refresh: bool = False, compact: bool 
     return donchian_wfo.start_or_get(str(tf or "").strip().lower(), refresh=refresh, compact=compact)
 
 
+@router.get("/donchian-probe", dependencies=[Depends(require_owner_action)])
+def analytics_donchian_probe(tf: str = "15m", side: str = "long", cells: str = "", preset: str = "",
+                             refresh: bool = False, compact: bool = False):
+    """(#donchian-probe-2026-12-17) Проба фиксированных клеток Дончиана: та же
+    механика и тот же контроль, что у опорных клеток подбора (вся история, на
+    сделку несколько случайных входов той же стороны с теми же выходами),
+    вердикт donchian_universe с порогами ТФ — и разбор: R до издержек,
+    издержки, причины выхода, сколько сделок дошло до +0.5R/+1R/+2R. Без
+    cells — набор be05, заданный до замера (запрос владельца 17.12: лонги
+    M15/M5 с безубытком на +0.5R). side: long | short | both. В книги не
+    пишется. compact=true — сводная таблица. В фоне; опрашивать без refresh."""
+    from services import donchian_probe
+
+    return donchian_probe.start_or_get(tf, cells=cells, preset=preset, side=side, refresh=refresh,
+                                       compact=compact)
+
+
 
 @router.get("/signal-entry", dependencies=[Depends(require_owner_action)])
 def analytics_signal_entry():

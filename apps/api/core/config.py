@@ -2144,7 +2144,10 @@ class Settings(BaseSettings):
     # 5m). На бумаге торгуют книги из DONCHIAN_TIMEFRAMES. Деньги — только
     # ячейкам с вердиктом accept заранее заданной проверки
     # (/analytics/donchian-tf-test?tf=…).
-    DONCHIAN_TIMEFRAMES: str = "1d"
+    # (#donchian-config-sync-2026-12-17) дефолт кода = значение render.yaml:
+    # на бумаге все шесть книг (решение владельца 17.12 — дефолт не описывает
+    # «только дневку», когда прод торгует шестью книгами).
+    DONCHIAN_TIMEFRAMES: str = "1w,1d,4h,1h,15m,5m"
     # Вариант правила по таймфрейму — фильтры таблицы владельца 10.12: "4h:ema200",
     # "1h:adx20", "15m:liquid_hours"; 11.12 — "5m:costcap" (вход, только если
     # издержки круга ≤ 0.2R). Пусто — без фильтра. Вариант идёт в деньги,
@@ -2160,14 +2163,19 @@ class Settings(BaseSettings):
     # подбора (/analytics/donchian-wfo?tf=…): канал, выход, фильтры — выбор
     # walk-forward по своей группе символов. На бумаге — сразу после прогона;
     # таймфрейм выше бумаги (DONCHIAN_LIVE_TIMEFRAMES) — только при accept
-    # подбора и выходе по каналу, иначе правило 07.12. Пусто — правило 07.12 везде.
-    DONCHIAN_WFO_APPLY: str = ""
+    # подбора стороны и выходе, который умеет live (канал или стоп за ценой),
+    # иначе правило 07.12. Пусто — правило 07.12 везде.
+    # (#donchian-config-sync-2026-12-17) дефолт = render.yaml: все шесть книг.
+    DONCHIAN_WFO_APPLY: str = "1w,1d,4h,1h,15m,5m"
 
     # ── Дончиан в live (#donchian-live-2026-12-10) ───────────────────────────
     # Отдельное правило перехода — services/donchian_live.py. Внутридневной
     # каскад при этом остаётся на бумаге (LIVE_EXECUTION_MODE / ENABLE_LIVE_ORDERS
     # к Дончиану не относятся).
     DONCHIAN_ENVELOPE_PCT: float = 25.0        # доля капитала робота на бирже
+    # (#donchian-config-sync-2026-12-17) в render.yaml закреплён "dry_run"; дефолт
+    # кода намеренно остаётся "paper": dry_run читает капитал с биржи — без
+    # ключей биржи (локально, в тестах) книга выше бумаги работать не должна.
     DONCHIAN_EXECUTION_MODE: str = "paper"     # paper | dry_run | live
     DONCHIAN_LIVE_ENABLED: bool = True        # второй ключ: без него live → dry_run
     DONCHIAN_LIVE_TIMEFRAMES: str = "1d"       # книги, которым разрешено выше бумаги

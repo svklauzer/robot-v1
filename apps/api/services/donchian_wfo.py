@@ -119,10 +119,14 @@ class SymbolData:
     """Свечи символа и всё, что подбор считает по ним. Сделка с одного сигнала
     одинакова во всех клетках с тем же каналом и выходом — считается один раз."""
 
-    def __init__(self, sym: str, cs: list, tf: str, cost: float):
+    def __init__(self, sym: str, cs: list, tf: str, cost: float, keep_diag: bool = False):
         from services.vol_trend_test import atr
 
         self.sym, self.tf, self.cs, self.cost = sym, tf, cs, float(cost)
+        # (#donchian-probe-2026-12-17) разбор сделок (причина выхода, издержки,
+        # лучший ход) — только для пробы: подбору память под него не нужна
+        self.keep_diag = bool(keep_diag)
+        self._diag: dict = {}
         self.L = len(cs)
         self.ts = [int(b[0]) for b in cs]
         self.o = [float(b[1]) for b in cs]
@@ -216,14 +220,29 @@ class SymbolData:
     def sim(self, n: int, exit_kind: str, i0: int, side: str) -> tuple | None:
         key = (n, exit_kind, i0, side)
         if key not in self._sim:
-            self._sim[key] = self._simulate(n, exit_kind, i0, side)
+            if self.keep_diag:
+                d: dict = {}
+                self._sim[key] = self._simulate(n, exit_kind, i0, side, d)
+                if d:
+                    self._diag[key] = d
+            else:
+                self._sim[key] = self._simulate(n, exit_kind, i0, side)
         return self._sim[key]
 
-    def _simulate(self, n: int, exit_kind: str, i0: int, side: str) -> tuple | None:
+    def diag(self, n: int, exit_kind: str, i0: int, side: str) -> dict | None:
+        """Разбор сделки (при keep_diag): причина выхода — stop (исходный стоп),
+        be (стоп в безубытке), trail (трейлинг), reverse (обратный пробой
+        канала входа), channel (канал выхода), time (предел удержания); издержки
+        круга и funding в R; у выходов стопом за ценой — лучший ход в R до бара
+        выхода (бар выхода не в счёт: порядок цен внутри бара неизвестен)."""
+        return self._diag.get((n, exit_kind, i0, side))
+
+    def _simulate(self, n: int, exit_kind: str, i0: int, side: str, diag: dict | None = None) -> tuple | None:
         """(R, бар выхода, дней) входа по открытию бара i0 — механика
         donchian_tf_test.simulate_x для канала и трейлинга k ATR (тест сверяет
         сделку в сделку) и ступенчатый трейлинг книги (DonchianBook._step_atrail)
-        по барам; на готовых массивах — прогон M5 это миллионы баров."""
+        по барам; на готовых массивах — прогон M5 это миллионы баров. diag —
+        словарь для разбора сделки (см. diag)."""
         if i0 < 1 or i0 >= self.L:
             return None
         a = self.atr[i0 - 1]
@@ -254,16 +273,21 @@ class SymbolData:
         exit_px = None
         exit_j = -1
         pending = False
+        why = "stop"                                      # чем стоит стоп: исходный / безубыток / трейлинг
+        reason = None
         for j in range(i0, end):
             if pending:                                   # выход по сигналу прошлого бара — на открытии
                 exit_px, exit_j = o[j], j
+                reason = "reverse" if rev is not None else "channel"
                 break
             if is_long:
                 if l[j] <= stop:
                     exit_px, exit_j = (o[j] if o[j] < stop else stop), j
+                    reason = why
                     break
             elif h[j] >= stop:
                 exit_px, exit_j = (o[j] if o[j] > stop else stop), j
+                reason = why
                 break
             if at is not None:
                 if is_long:
@@ -276,12 +300,14 @@ class SymbolData:
                     be = entry + sign * entry * self.cost / 100.0
                     if (be > stop) if is_long else (be < stop):
                         stop = be
+                        why = "be"
                     be_done = True
                 if max_r >= at["act_r"]:
                     kk = at["tight_k"] if max_r >= at["tight_r"] else at["k"]
                     tr = extreme - sign * kk * a
                     if (tr > stop) if is_long else (tr < stop):
                         stop = tr
+                        why = "trail"
                 if j in rev:
                     pending = True
             elif rev is not None:
@@ -293,6 +319,7 @@ class SymbolData:
                 trail = extreme - sign * k * a
                 if (trail > stop) if is_long else (trail < stop):
                     stop = trail
+                    why = "trail"
                 if j in rev:
                     pending = True
             elif j >= m and ((c[j] < lvl[j]) if is_long else (c[j] > lvl[j])):
@@ -302,8 +329,12 @@ class SymbolData:
             if exit_j < i0 + 1:
                 return None
             exit_px = c[exit_j]
+            reason = "time"
         move = (exit_px - entry) * sign / entry * 100
         funding = H.FUNDING_PER_DAY_PCT * (exit_j - i0 + 1) * self.bar_days if is_long else 0.0
+        if diag is not None:
+            diag.update({"reason": reason, "cost_r": self.cost / risk_pct, "funding_r": funding / risk_pct,
+                         "mfe_r": (extreme - entry) * sign / stop_dist if rev is not None else None})
         return ((move - self.cost - funding) / risk_pct, exit_j, (exit_j - i0 + 1) * self.bar_days)
 
     def trades(self, p: dict) -> list[tuple]:
@@ -853,6 +884,9 @@ def _start_or_get(tf: str, refresh: bool = False) -> dict:
     with tt._LOCK:
         tt_busy = tt._STATE.get("status") == "running"
         tt_tf = tt._STATE.get("tf")
+    from services import donchian_probe as P
+
+    probe_busy = P.running()
     with _LOCK:
         st = dict(_STATE)
         running_now = st.get("status") == "running"
@@ -876,6 +910,9 @@ def _start_or_get(tf: str, refresh: bool = False) -> dict:
         if tt_busy:
             return {"status": "busy", "running_tf": tt_tf, "running": "donchian-tf-test",
                     "note": "идёт проверка donchian-tf-test — подбор запустится после неё (повтори запрос)"}
+        if probe_busy:
+            return {"status": "busy", "running": "donchian-probe",
+                    "note": "идёт проба donchian-probe — подбор запустится после неё (повтори запрос)"}
         _STATE.clear()
         _STATE.update({"status": "running", "tf": tf, "started_at": time.time(), "progress": "0"})
     threading.Thread(target=_worker, args=(tf,), daemon=True).start()
