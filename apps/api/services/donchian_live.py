@@ -187,7 +187,9 @@ def live_blockers(book) -> list[str]:
     out: list[str] = []
     if not bool(_cfg("DONCHIAN_LIVE_ENABLED", False)):
         out.append("DONCHIAN_LIVE_ENABLED=false — владелец не разрешил live")
-    risk, risk_cap = float(_cfg("DONCHIAN_RISK_PCT", 1.0)), float(_cfg("DONCHIAN_LIVE_MAX_RISK_PCT", 1.0))
+    from services.donchian_engine import risk_pct_for
+
+    risk, risk_cap = risk_pct_for(book.tf), float(_cfg("DONCHIAN_LIVE_MAX_RISK_PCT", 1.0))
     if risk > risk_cap:
         out.append(f"риск {risk:g}% выше потолка live {risk_cap:g}% (DONCHIAN_LIVE_MAX_RISK_PCT)")
     lev, lev_cap = float(_cfg("DONCHIAN_MAX_LEVERAGE", 10.0)), float(_cfg("LIVE_MAX_LEVERAGE", 5.0))
@@ -806,6 +808,8 @@ def after_tick(book, prices: dict | None = None) -> None:
 
 def status(book, prices: dict | None = None, with_capital: bool = False) -> dict:
     """Состояние перехода в live — для страницы и /donchian/live."""
+    from services.donchian_engine import risk_pct_for
+
     mode, blockers = effective_mode(book)
     ls = book.live_state
     gaps = [float(g) for g in (ls.get("gaps") or [])]
@@ -824,7 +828,7 @@ def status(book, prices: dict | None = None, with_capital: bool = False) -> dict
         "live_equity": ls.get("equity"), "live_peak": ls.get("peak"), "drawdown_pct": ls.get("drawdown_pct"),
         "execution_gap": {"trades": len(gaps), "mean_r": round(sum(gaps) / len(gaps), 4) if gaps else None},
         "stale_stops": len(ls.get("stale_stops") or []),
-        "rules": {"risk_pct": _cfg("DONCHIAN_RISK_PCT", 1.0),
+        "rules": {"risk_pct": risk_pct_for(book.tf),
                   "live_max_risk_pct": _cfg("DONCHIAN_LIVE_MAX_RISK_PCT", 1.0),
                   "envelope_pct": _cfg("DONCHIAN_ENVELOPE_PCT", 25.0), "margin_mode": margin_mode(),
                   "min_dry_run_entries": _cfg("DONCHIAN_LIVE_MIN_DRY_RUN_ENTRIES", 3),

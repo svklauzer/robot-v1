@@ -552,6 +552,21 @@ def analytics_donchian_probe(tf: str = "15m", side: str = "long", cells: str = "
                                        compact=compact)
 
 
+@router.get("/donchian-risk-sim", dependencies=[Depends(require_owner_action)])
+def analytics_donchian_risk_sim(tf: str = "4h", refresh: bool = False):
+    """(#donchian-risk-sim-2026-12-17) Риск книги Дончиана по таймфрейму:
+    сделки вне выборки сторон, получивших accept подбора, — через один счёт
+    книги (риск × капитал, лимит плеча DONCHIAN_MAX_LEVERAGE, одна позиция на
+    символ, переоценка в полночь) на сетке риска 0.2–1%; блочный бутстреп
+    годовой просадки (2000 траекторий, блоки 7 дней у H1/H4, 30 у D1);
+    рекомендованный риск — наибольший с p95 ≤ 35% и p99 ≤ 50%. Риск книг не
+    меняет (ключ DONCHIAN_RISK_BY_TF ставится коммитом). В фоне; опрашивать
+    без refresh."""
+    from services import donchian_risk_sim
+
+    return donchian_risk_sim.start_or_get(tf, refresh=refresh)
+
+
 
 @router.get("/signal-entry", dependencies=[Depends(require_owner_action)])
 def analytics_signal_entry():

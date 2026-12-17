@@ -2132,6 +2132,13 @@ class Settings(BaseSettings):
     # = 1%; бумага — тем же числом (бумага = live). Бэктест портфеля 07.12: 2% —
     # ~90%/год при просадке −77%, 1% — ~58% при −53%, 0.5% — ~32% при −34%.
     DONCHIAN_RISK_PCT: float = 1.0             # риск на сделку, % капитала книги
+    # (#donchian-risk-by-tf-2026-12-17) риск книги по таймфрейму поверх
+    # DONCHIAN_RISK_PCT: "1d:1.0,4h:0.5" (бумага и live одним числом). Худшие
+    # серии вне выборки подбора 16.12: D1 −26R, H4 −69R, H1 −82R — при 1% это
+    # ≈ −23%, −50%, −56% капитала книги при стоп-кране 55%. Числа ставятся по
+    # итогу /analytics/donchian-risk-sim (решение владельца 17.12), до него —
+    # пусто: у всех книг DONCHIAN_RISK_PCT.
+    DONCHIAN_RISK_BY_TF: str = ""
     DONCHIAN_MAX_LEVERAGE: float = 10.0        # номинал всех позиций / капитал
     DONCHIAN_START_EQUITY_USDT: float = 0.0    # 0 — RISK_EQUITY_USDT
     DONCHIAN_FUNDING_PER_DAY_PCT: float = 0.03 # лонгу, как в бэктесте

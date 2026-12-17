@@ -334,7 +334,8 @@ class SymbolData:
         funding = H.FUNDING_PER_DAY_PCT * (exit_j - i0 + 1) * self.bar_days if is_long else 0.0
         if diag is not None:
             diag.update({"reason": reason, "cost_r": self.cost / risk_pct, "funding_r": funding / risk_pct,
-                         "mfe_r": (extreme - entry) * sign / stop_dist if rev is not None else None})
+                         "mfe_r": (extreme - entry) * sign / stop_dist if rev is not None else None,
+                         "risk_pct": risk_pct, "entry": entry})
         return ((move - self.cost - funding) / risk_pct, exit_j, (exit_j - i0 + 1) * self.bar_days)
 
     def trades(self, p: dict) -> list[tuple]:
@@ -885,8 +886,10 @@ def _start_or_get(tf: str, refresh: bool = False) -> dict:
         tt_busy = tt._STATE.get("status") == "running"
         tt_tf = tt._STATE.get("tf")
     from services import donchian_probe as P
+    from services import donchian_risk_sim as RS
 
     probe_busy = P.running()
+    risk_busy = RS.running()
     with _LOCK:
         st = dict(_STATE)
         running_now = st.get("status") == "running"
@@ -913,6 +916,9 @@ def _start_or_get(tf: str, refresh: bool = False) -> dict:
         if probe_busy:
             return {"status": "busy", "running": "donchian-probe",
                     "note": "идёт проба donchian-probe — подбор запустится после неё (повтори запрос)"}
+        if risk_busy:
+            return {"status": "busy", "running": "donchian-risk-sim",
+                    "note": "идёт расчёт риска donchian-risk-sim — подбор запустится после него (повтори запрос)"}
         _STATE.clear()
         _STATE.update({"status": "running", "tf": tf, "started_at": time.time(), "progress": "0"})
     threading.Thread(target=_worker, args=(tf,), daemon=True).start()

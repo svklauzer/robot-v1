@@ -156,6 +156,25 @@ def _sides() -> tuple:
     return tuple(s.strip() for s in raw.split(",") if s.strip() in ("long", "short"))
 
 
+def risk_pct_for(tf: str | None) -> float:
+    """Риск сделки книги, % её капитала (#donchian-risk-by-tf-2026-12-17):
+    запись таймфрейма в DONCHIAN_RISK_BY_TF ("1d:1.0,4h:0.5"), иначе
+    DONCHIAN_RISK_PCT. Бумага и live — одним числом. Запись с неположительным
+    или нечисловым значением не действует — берётся общий риск."""
+    base = float(_cfg("DONCHIAN_RISK_PCT", 1.0))
+    want = str(tf or "").strip().lower()
+    for part in str(_cfg("DONCHIAN_RISK_BY_TF", "") or "").split(","):
+        key, sep, val = part.strip().partition(":")
+        if not sep or key.strip().lower() != want:
+            continue
+        try:
+            x = float(val)
+        except ValueError:
+            return base
+        return x if math.isfinite(x) and x > 0 else base
+    return base
+
+
 def active_timeframes() -> list[str]:
     """Книги, которые торгуют (бумага и выше), в порядке TIMEFRAMES."""
     raw = _split(_cfg("DONCHIAN_TIMEFRAMES", "1d"))
@@ -738,7 +757,7 @@ class DonchianBook:
                   now_ms: int | None, mode: str, params: dict | None = None) -> dict | None:
         from services import donchian_live as dl
 
-        risk_pct = float(_cfg("DONCHIAN_RISK_PCT", 1.0)) / 100.0
+        risk_pct = risk_pct_for(self.tf) / 100.0
         exit_kind = params["exit"] if params else self.exit_kind
         k_trail = trail_mult(exit_kind) if params and parse_atrail(exit_kind) is None else None
         # трейлинг k ATR из подбора: стоп от входа тоже k ATR (как в бэктесте
@@ -1311,7 +1330,7 @@ class DonchianBook:
                 "exit_kind": self.exit_kind, "cell_key": self.cell_key,
                 "rule": {"entry_n": _cfg("DONCHIAN_ENTRY_N", 20), "exit_n": _cfg("DONCHIAN_EXIT_N", 10),
                          "atr_n": _cfg("DONCHIAN_ATR_N", 20), "stop_atr": _cfg("DONCHIAN_STOP_ATR", 2.0),
-                         "risk_pct": _cfg("DONCHIAN_RISK_PCT", 1.0), "sides": list(_sides()),
+                         "risk_pct": risk_pct_for(self.tf), "sides": list(_sides()),
                          "max_leverage": _cfg("DONCHIAN_MAX_LEVERAGE", 10.0), "timeframe": self.tf,
                          "variant": self.variant},
                 "equity": {"start": round(self.equity_start, 4), "current": round(eq, 4),

@@ -306,6 +306,9 @@ def _start_or_get(tf: str, keys: list[str], side: str, refresh: bool) -> dict:
     wfo_busy = W.running()
     with W._LOCK:
         wfo_tf = W._STATE.get("tf")
+    from services import donchian_risk_sim as RS
+
+    risk_busy = RS.running()
     with _LOCK:
         st = dict(_STATE)
         running_now = st.get("status") == "running"
@@ -326,6 +329,9 @@ def _start_or_get(tf: str, keys: list[str], side: str, refresh: bool) -> dict:
         if tt_busy:
             return {"status": "busy", "running": "donchian-tf-test", "running_tf": tt_tf,
                     "note": "идёт проверка donchian-tf-test — проба запустится после неё (повтори запрос)"}
+        if risk_busy:
+            return {"status": "busy", "running": "donchian-risk-sim",
+                    "note": "идёт расчёт риска donchian-risk-sim — проба запустится после него (повтори запрос)"}
         _STATE.clear()
         _STATE.update({"status": "running", "key": rkey, "tf": tf, "started_at": time.time(), "progress": "0"})
     threading.Thread(target=_worker, args=(rkey, tf, keys, side), daemon=True).start()
