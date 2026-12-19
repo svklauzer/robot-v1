@@ -586,7 +586,7 @@ services:
       - key: DONCHIAN_LIVE_ENABLED
         value: "true"
       - key: DONCHIAN_LIVE_TIMEFRAMES
-        value: "1d"
+        value: "1w,1d,4h,1h"
       # доля капитала робота на бирже; конверт направленных 70 → 45 (сумма 95)
       - key: DONCHIAN_ENVELOPE_PCT
         value: "100"
