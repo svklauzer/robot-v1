@@ -135,3 +135,16 @@ def test_coin_audit_does_not_write_to_books():
 
     src = inspect.getsource(C)
     assert "record_wfo" not in src and "record_validation" not in src and "_save(" not in src
+
+
+def test_a_rule_that_loses_in_total_is_not_justified_even_if_it_beats_random():
+    """28.12: польза в 2 фолдах из 3 и лучше случайного исключения, но в сумме
+    минус — исключать монеты незачем."""
+    # A: положительная стратегия; X проигрывает в фолдах 0–2 и сильно выигрывает в фолде 3
+    def coin(rs):
+        return [_trade(f, r, 0.0) for f, r in enumerate(rs) for _ in range(C.MIN_PRIOR)]
+    by = {"X": coin([-1.0, -0.5, -0.5, 5.0])}
+    by.update({f"G{i}": coin([1.0, 1.0, 1.0, 1.0]) for i in range(6)})
+    res = C.forward_test(by, 4, "A", draws=300)
+    assert res["folds_positive"] == "2/3" and res["gain_r"] < 0
+    assert res["justified"] is False

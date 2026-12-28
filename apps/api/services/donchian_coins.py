@@ -29,7 +29,15 @@
     seed SEED): доля случайных исключений с не меньшей пользой;
   — исключение монет обосновано, только если польза правила > 0 в
     большинстве фолдов k ≥ 2 и доля случайных с не меньшей пользой < 0.05.
-    Иначе разница монет — шум, состав не меняется.
+    Иначе разница монет — шум, состав не меняется. 28.12 после первого
+    прогона добавлено: и польза в сумме по фолдам > 0 (см. forward_test).
+
+Первый прогон 28.12 (1d, 4h, 1h, 1w; 16 пар группа × сторона, 32 проверки):
+у ячеек в деньгах исключение монет по прошлому в сумме теряло везде —
+1d base long A −17.9R / B −770R, 4h base long A −19.2R / B −9.1R, 4h ext long
+A −37.6R / B −87.9R, 1h base long A −27.5R / B −85.9R. Формально прошли 2
+проверки из 32 (ожидаемо случайно ≈ 1.6): 4h base long B (в сумме −9.1R) и
+бумажный 1h base short B (+35.1R).
 
 Итог в книги НЕ пишется и торговлю не меняет. Отдельно — сделки самой книги
 (вся сохранённая история) по монетам и режимам: что было с начала торговли;
@@ -173,7 +181,12 @@ def forward_test(by_coin: dict[str, list[dict]], folds: int, rule: str, *,
             rand_tot[d] += -sum(sums[s] for s in pick)
     p = (sum(1 for x in rand_tot if x >= total - 1e-12) / draws) if draws and per_fold else None
     positive = sum(1 for f in per_fold if f["gain_r"] > 0)
-    justified = bool(per_fold) and positive * 2 > len(per_fold) and p is not None and p < P_MAX
+    # (28.12, после первого прогона) польза в сумме обязана быть > 0: на 4h base long
+    # правило B было в плюсе в 2 фолдах из 3 и лучше случайного (p 0.02), а в сумме
+    # теряло 9.1R — «лучше случайного исключения» не значит «лучше, чем ничего не
+    # исключать». Поправка только ужесточает правило.
+    justified = (bool(per_fold) and total > 0 and positive * 2 > len(per_fold)
+                 and p is not None and p < P_MAX)
     return {"rule": rule, "gain_r": round(total, 3), "excluded_trades": excl_trades,
             "folds_positive": f"{positive}/{len(per_fold)}", "p_random": None if p is None else round(p, 4),
             "justified": justified, "per_fold": per_fold}
