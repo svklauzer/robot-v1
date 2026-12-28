@@ -9,7 +9,7 @@
 param(
   [Parameter(Mandatory = $true)][string]$Api,
   [Parameter(Mandatory = $true)][string]$Token,
-  [string]$Timeframes = "1w,1d,4h,1h,15m,5m"
+  [string]$Timeframes = "1d,4h,1h"
 )
 $ErrorActionPreference = "Stop"
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12

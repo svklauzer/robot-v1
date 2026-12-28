@@ -70,6 +70,19 @@ function Show-Sim($res) {
   $rec = if ($null -ne $res.recommended_risk_pct) { "$($res.recommended_risk_pct)%" } else { "ни один риск сетки" }
   Write-Host ("  рекомендованный риск (p95 не больше {0}, p99 не больше {1}): {2}; сейчас у книги {3}%" -f `
       (Pct $res.criteria.dd_p95_max), (Pct $res.criteria.dd_p99_max), $rec, $res.risk_now_pct)
+  # (#donchian-recalc-2026-12-28) тот же расчёт только по последнему фолду — для решения, рекомендацию выше не меняет
+  $rc = $res.recent
+  if ($null -eq $rc) { return }
+  if (-not $rc.trades) { Write-Host ("  последний фолд с {0}: сделок нет" -f $rc.from); return }
+  $rrec = if ($null -ne $rc.recommended_risk_pct) { "$($rc.recommended_risk_pct)%" } else { "ни один риск сетки" }
+  Write-Host ("  только последний фолд {0} — {1}: сделок {2}, средний R {3}; риск по тому же правилу: {4}" -f `
+      $rc.from, $rc.to, $rc.trades, $rc.avg_r, $rrec)
+  if ($rc.bootstrap_error) { Write-Host ("    бутстреп: {0}" -f $rc.bootstrap_error) }
+  foreach ($r in @($rc.rows)) {
+    $b = $r.boot
+    Write-Host ("    {0,4}% | в год {1} | просадка {2} | за год p95 {3} / p99 {4}" -f `
+        $r.risk_pct, (Pct $r.cagr), (Pct $r.max_dd), (Pct $b.dd_p95), (Pct $b.dd_p99))
+  }
 }
 
 foreach ($tf in ($Timeframes -split "," | ForEach-Object { $_.Trim() } | Where-Object { $_ })) {

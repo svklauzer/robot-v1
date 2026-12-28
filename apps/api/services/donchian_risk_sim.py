@@ -271,6 +271,32 @@ def recommend(by_risk: dict) -> float | None:
     return max(ok) if ok else None
 
 
+def recent_block(oos: list[tuple], accepted: list, wfo: dict, t1: int, tf: str, lev: float, kill: float,
+                 paths: int) -> dict | None:
+    """(#donchian-recalc-2026-12-28) Чувствительность к последнему периоду: тот же
+    факт и бутстреп только по сделкам последнего проверочного фолда подбора.
+    Разбор 28.12: у дневки средний R ячейки по фолдам +5.4 → +10.3 → +1.4 →
+    −0.24 — общая рекомендация по фолдам 2–4 этого не видит. Рекомендация риска
+    НЕ меняется (правило задано 17.12): блок — для решения владельца."""
+    # границы фолдов [B0, …, B_k]: B_k — конец данных, последний фолд — [B_k-1, конец)
+    starts = [_ms(wfo[g]["folds"][-2]) for g, _ in accepted if len(wfo[g].get("folds") or []) >= 3]
+    if not starts:
+        return None
+    t0 = max(starts)
+    trades = [t for t in oos if t[0] >= t0]
+    if not trades:
+        return {"from": W._date(t0), "trades": 0, "note": "сделок в последнем фолде нет"}
+    act = actual(trades, RISKS, lev, t0, t1)
+    boot = bootstrap(trades, t0, t1, BLOCK_DAYS.get(tf, 7), RISKS, lev, kill, paths=paths)
+    rows = [{"risk_pct": round(r * 100, 3), "cagr": act[r]["cagr"], "max_dd": act[r]["max_dd"],
+             "boot": (boot.get("by_risk") or {}).get(r)} for r in RISKS]
+    best = recommend(boot.get("by_risk") or {})
+    return {"from": W._date(t0), "to": W._date(t1), "trades": len(trades),
+            "avg_r": round(sum(t[2] for t in trades) / len(trades), 4),
+            "recommended_risk_pct": round(best * 100, 3) if best else None, "rows": rows,
+            "bootstrap_error": boot.get("error")}
+
+
 def run(tf: str, wfo: dict, groups: dict[str, list[str]], load, cost_fn, now_ms: int, progress=None,
         forget=None, paths: int = PATHS) -> dict:
     """Расчёт по таймфрейму: сделки принятых сторон из итога подбора wfo
@@ -342,7 +368,9 @@ def run(tf: str, wfo: dict, groups: dict[str, list[str]], load, cost_fn, now_ms:
         rows.append({"risk_pct": round(r * 100, 3), **act[r], "boot": (boot.get("by_risk") or {}).get(r),
                      "full": {k: f.get(k) for k in ("cagr", "max_dd", "mar", "skipped_margin_share")}})
     best = recommend(boot.get("by_risk") or {})
+    recent = recent_block(oos, accepted, wfo, t1, tf, lev, kill, paths)
     return {**out, "rows": rows, "recommended_risk_pct": round(best * 100, 3) if best else None,
+            "recent": recent,
             "oos": {"from": W._date(t0), "to": W._date(t1), "trades": len(oos),
                     "avg_r": round(sum(t[2] for t in oos) / len(oos), 4),
                     "symbols": len({t[4] for t in oos})},

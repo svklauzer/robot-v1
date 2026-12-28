@@ -169,6 +169,36 @@ def test_run_takes_only_accepted_sides_of_the_current_grid():
     assert old["stale_groups"] == ["base"] and old["rows"] == [] and old["note"]
 
 
+def test_recent_block_is_the_last_fold_only_and_does_not_move_the_recommendation():
+    """(#donchian-recalc-2026-12-28) Блок «последний фолд» — те же факт и
+    бутстреп только по сделкам последнего проверочного фолда; общая
+    рекомендация считается как раньше, по всем сделкам вне выборки."""
+    data = _data()
+    now = T0 + 1501 * DAY
+    groups = {"base": sorted(data), "ext": []}
+    res = W.evaluate(data, tf="1d", cost_fn=lambda s: 0.1, groups=groups, now_ms=now)
+    wfo = {"base": _wfo_of(res)}
+    wfo["base"]["sides"]["long"]["verdict"] = "accept"
+    wfo["base"]["sides"]["short"]["verdict"] = "reject"
+    out = RS.run("1d", wfo, groups, lambda s: data[s], lambda s: 0.1, now, paths=40)
+    bounds = [RS._ms(d) for d in wfo["base"]["folds"]]
+    trades = []
+    for sym, cs in data.items():
+        D = W.SymbolData(sym, cs, "1d", 0.1, keep_diag=True)
+        trades += RS.oos_trades(D, "long", wfo["base"]["sides"]["long"]["per_fold"], bounds)
+    last = [t for t in trades if t[0] >= bounds[-2]]      # последний фолд: [B_k-1, конец)
+    rec = out["recent"]
+    assert rec["from"] == wfo["base"]["folds"][-2] and rec["trades"] == len(last) > 0
+    assert rec["avg_r"] == pytest.approx(sum(t[2] for t in last) / len(last), abs=1e-4)
+    assert [r["risk_pct"] for r in rec["rows"]] == [round(x * 100, 3) for x in RS.RISKS]
+    if rec["bootstrap_error"] is None:
+        best = RS.recommend({x: r["boot"] for x, r in zip(RS.RISKS, rec["rows"])})
+        assert rec["recommended_risk_pct"] == (round(best * 100, 3) if best else None)
+    best_all = RS.recommend({x: r["boot"] for x, r in zip(RS.RISKS, out["rows"])})
+    assert out["recommended_risk_pct"] == (round(best_all * 100, 3) if best_all else None)
+    assert out["oos"]["trades"] == len(trades) > len(last)
+
+
 def test_worker_writes_nothing_into_books(monkeypatch):
     from services import candle_store, tp_reachability
 

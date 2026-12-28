@@ -11,7 +11,7 @@
 param(
   [Parameter(Mandatory = $true)][string]$Api,
   [Parameter(Mandatory = $true)][string]$Token,
-  [string]$Timeframes = "1d,4h,1h,1w",
+  [string]$Timeframes = "1d,4h,1h",
   [int]$PollSec = 20
 )
 $ErrorActionPreference = "Stop"

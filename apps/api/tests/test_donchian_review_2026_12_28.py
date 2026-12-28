@@ -145,3 +145,33 @@ def test_export_script_reads_only():
     assert text.startswith(b"\xef\xbb\xbf") and b"\r\n" in text
     body = text.decode("utf-8-sig")
     assert "Invoke-WebRequest" in body and "-Method Post" not in body and "/donchian/export?tf=" in body
+
+
+def test_blueprint_timeframes_are_the_code_defaults_and_consistent():
+    """(#donchian-tf-trim-2026-12-28) Книги, подбор и деньги — одни и те же ТФ в
+    render.yaml и в дефолтах кода; подбор и деньги — только среди торгующих книг."""
+    from core.config import Settings
+
+    lines = (ROOT.parents[1] / "render.yaml").read_text(encoding="utf-8").splitlines()
+
+    def blueprint(key):
+        i = next(n for n, s in enumerate(lines) if s.strip() == f"- key: {key}")
+        return lines[i + 1].split("value:", 1)[1].strip().strip('"')
+
+    vals = {}
+    for key in ("DONCHIAN_TIMEFRAMES", "DONCHIAN_WFO_APPLY", "DONCHIAN_LIVE_TIMEFRAMES"):
+        default = Settings.model_fields[key].default
+        assert blueprint(key) == default, key
+        vals[key] = {t.strip() for t in default.split(",") if t.strip()}
+        assert vals[key] <= set(de.TF_MS), key
+    assert vals["DONCHIAN_WFO_APPLY"] <= vals["DONCHIAN_TIMEFRAMES"]
+    assert vals["DONCHIAN_LIVE_TIMEFRAMES"] <= vals["DONCHIAN_TIMEFRAMES"]
+
+
+def test_scripts_default_to_the_trading_timeframes():
+    from core.config import Settings
+
+    active = Settings.model_fields["DONCHIAN_TIMEFRAMES"].default
+    for name in ("donchian-wfo-all.ps1", "donchian-coins.ps1", "donchian-export.ps1", "donchian-risk-sim.ps1"):
+        text = (ROOT.parents[1] / "scripts" / name).read_text(encoding="utf-8-sig")
+        assert f'[string]$Timeframes = "{active}"' in text, name

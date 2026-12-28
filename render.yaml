@@ -566,16 +566,19 @@ services:
       # траекторий, у H1 в 62 %. ТФ без записи — общий риск.
       - key: DONCHIAN_RISK_BY_TF
         value: "1d:1.0,4h:0.2,1h:0.2"
-      # (#donchian-universal-2026-12-10) одно правило на любом таймфрейме: на
-      # бумаге — все шесть книг; в деньги — только ячейки с вердиктом accept
-      # /analytics/donchian-tf-test?tf=…
+      # (#donchian-universal-2026-12-10) одно правило на любом таймфрейме; в деньги —
+      # только ячейки с вердиктом accept.
+      # (#donchian-tf-trim-2026-12-28) решение владельца 28.12: 1w, 15m и 5m убраны —
+      # у 15m/5m перевеса нет (reject подбора и пробы, издержки 0.13–0.22R на
+      # сделку), у 1w сделок мало для проверки. Их открытые позиции доводятся до
+      # выхода без новых входов.
       - key: DONCHIAN_TIMEFRAMES
-        value: "1w,1d,4h,1h,15m,5m"
+        value: "1d,4h,1h"
       # (#donchian-wfo-2026-12-16) книги торгуют настройками подбора своего ТФ
       # (/analytics/donchian-wfo?tf=…&refresh=true): на бумаге — сразу после
       # прогона; D1 (выше бумаги) — только при accept подбора и выходе по каналу.
       - key: DONCHIAN_WFO_APPLY
-        value: "1w,1d,4h,1h,15m,5m"
+        value: "1d,4h,1h"
       # (#donchian-live-2026-12-10) отдельное правило перехода. dry_run: путь
       # реального ордера целиком без отправки, капитал — с биржи; копит
       # доказательства исполнения. Live = DONCHIAN_EXECUTION_MODE "live" +
@@ -585,8 +588,9 @@ services:
         value: "live"
       - key: DONCHIAN_LIVE_ENABLED
         value: "true"
+      # (#donchian-tf-trim-2026-12-28) без 1w: конверт делится на 1d, 4h, 1h
       - key: DONCHIAN_LIVE_TIMEFRAMES
-        value: "1w,1d,4h,1h"
+        value: "1d,4h,1h"
       # доля капитала робота на бирже; конверт направленных 70 → 45 (сумма 95)
       - key: DONCHIAN_ENVELOPE_PCT
         value: "100"

@@ -2169,10 +2169,13 @@ class Settings(BaseSettings):
     # 5m). На бумаге торгуют книги из DONCHIAN_TIMEFRAMES. Деньги — только
     # ячейкам с вердиктом accept заранее заданной проверки
     # (/analytics/donchian-tf-test?tf=…).
-    # (#donchian-config-sync-2026-12-17) дефолт кода = значение render.yaml:
-    # на бумаге все шесть книг (решение владельца 17.12 — дефолт не описывает
-    # «только дневку», когда прод торгует шестью книгами).
-    DONCHIAN_TIMEFRAMES: str = "1w,1d,4h,1h,15m,5m"
+    # (#donchian-config-sync-2026-12-17) дефолт кода = значение render.yaml.
+    # (#donchian-tf-trim-2026-12-28) решение владельца 28.12: убрать 1w, 15m и 5m.
+    # 15m/5m — reject подбора 16.12 и пробы 17.12: правило ≈ случайный вход,
+    # издержки 0.13–0.22R на сделку, бумажные книги 11–28.12: −182R и −291R;
+    # 1w — insufficient (сделок мало для проверки). Книги вне списка с открытыми
+    # позициями доводят их до выхода без новых входов (books_to_tick).
+    DONCHIAN_TIMEFRAMES: str = "1d,4h,1h"
     # Вариант правила по таймфрейму — фильтры таблицы владельца 10.12: "4h:ema200",
     # "1h:adx20", "15m:liquid_hours"; 11.12 — "5m:costcap" (вход, только если
     # издержки круга ≤ 0.2R). Пусто — без фильтра. Вариант идёт в деньги,
@@ -2190,8 +2193,9 @@ class Settings(BaseSettings):
     # таймфрейм выше бумаги (DONCHIAN_LIVE_TIMEFRAMES) — только при accept
     # подбора стороны и выходе, который умеет live (канал или стоп за ценой),
     # иначе правило 07.12. Пусто — правило 07.12 везде.
-    # (#donchian-config-sync-2026-12-17) дефолт = render.yaml: все шесть книг.
-    DONCHIAN_WFO_APPLY: str = "1w,1d,4h,1h,15m,5m"
+    # (#donchian-config-sync-2026-12-17) дефолт = render.yaml.
+    # (#donchian-tf-trim-2026-12-28) те же три книги, что торгуют.
+    DONCHIAN_WFO_APPLY: str = "1d,4h,1h"
 
     # ── Дончиан в live (#donchian-live-2026-12-10) ───────────────────────────
     # Отдельное правило перехода — services/donchian_live.py. Внутридневной
@@ -2203,7 +2207,9 @@ class Settings(BaseSettings):
     # ключей биржи (локально, в тестах) книга выше бумаги работать не должна.
     DONCHIAN_EXECUTION_MODE: str = "live"     # paper | dry_run | live
     DONCHIAN_LIVE_ENABLED: bool = True        # второй ключ: без него live → dry_run
-    DONCHIAN_LIVE_TIMEFRAMES: str = "1d"       # книги, которым разрешено выше бумаги
+    # (#donchian-tf-trim-2026-12-28) = render.yaml: деньги — книгам 1d, 4h, 1h
+    # (ячейкам с accept); конверт делится поровну между ними (live_timeframes).
+    DONCHIAN_LIVE_TIMEFRAMES: str = "1d,4h,1h"  # книги, которым разрешено выше бумаги
     DONCHIAN_LIVE_MAX_RISK_PCT: float = 1.0    # риск выше — блокер live
     # (#donchian-atrail-2026-12-16) стоп книги подтянулся (безубыток, трейлинг) —
     # стоп на бирже переставляется, если сдвиг от стоящего на бирже ≥ этого %;
