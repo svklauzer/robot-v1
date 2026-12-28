@@ -1,7 +1,10 @@
 ﻿# Проба клеток Дончиана: лонги M15/M5 с ранним безубытком (#donchian-probe-2026-12-17).
 # Запуск: .\scripts\donchian-probe.ps1 -Api $API -Token $TOKEN
-#         .\scripts\donchian-probe.ps1 -Api $API -Token $TOKEN -Timeframes "15m" -Side both
+#         .\scripts\donchian-probe.ps1 -Api $API -Token $TOKEN -Timeframes "4h,1h"
+#         .\scripts\donchian-probe.ps1 -Api $API -Token $TOKEN -Timeframes "1d,4h,1h" -Preset late
 #         .\scripts\donchian-probe.ps1 -Api $API -Token $TOKEN -Cells "n20.at05_10_12_06.ema0.adx0.chop0"
+# Набор late (#donchian-late-tighten-2026-12-28): выход по каналу, а с +3R — канал выхода
+# теснее (cx30_08 и соседи) или трейлинг 1.0 ATR (ca30_10); правило решения — в коде пробы.
 # Для каждого ТФ запускает /analytics/donchian-probe?tf=…&side=…&refresh=true и опрашивает
 # без refresh, пока не будет готово. Сервер считает одну пробу за раз и не во время
 # подбора donchian-wfo — тогда скрипт ждёт. Без -Cells — набор be05, заданный в коде
@@ -15,6 +18,7 @@ param(
   [string]$Timeframes = "15m,5m",
   [string]$Side = "long",
   [string]$Cells = "",
+  [string]$Preset = "",
   [int]$PollSec = 30
 )
 $ErrorActionPreference = "Stop"
@@ -25,7 +29,7 @@ $dir = Join-Path (Get-Location) ("donchian-probe-" + (Get-Date -Format "yyyyMMdd
 New-Item -ItemType Directory -Path $dir -Force | Out-Null
 
 $PARTS = @{ both = "обе стороны"; long = "лонг"; short = "шорт" }
-$WHY = @{ stop = "стоп"; be = "безубыток"; trail = "трейлинг"; reverse = "обратный пробой"; channel = "канал"; time = "время" }
+$WHY = @{ stop = "стоп"; be = "безубыток"; trail = "трейлинг"; reverse = "обратный пробой"; channel = "канал"; tight = "сжатый канал"; time = "время" }
 
 function Get-Raw([string]$uri) {
   for ($try = 1; $try -le 10; $try++) {
@@ -43,6 +47,7 @@ function Get-Raw([string]$uri) {
 function Get-Probe([string]$tf, [bool]$refresh, [bool]$compact) {
   $uri = "$base/analytics/donchian-probe?tf=$tf&side=$Side"
   if ($Cells) { $uri += "&cells=" + [Uri]::EscapeDataString($Cells) }
+  elseif ($Preset) { $uri += "&preset=" + [Uri]::EscapeDataString($Preset) }
   if ($compact) { $uri += "&compact=true" }
   if ($refresh) { $uri += "&refresh=true" }
   $text = Get-Raw $uri
@@ -86,6 +91,17 @@ function Show-Probe($res) {
               (Fmt $dg.rule.avg_gross_r), (Fmt $dg.ctrl.avg_gross_r), (Fmt $dg.rule.avg_cost_r), (Fmt $dg.rule.avg_funding_r))
           Write-Host ("     выходы: {0}" -f (Shares $dg.rule.exit_share $WHY))
           if ($null -ne $dg.rule.mfe_reached) { Write-Host ("     дошли до: {0}" -f (Shares $dg.rule.mfe_reached $null)) }
+          $tl = $dg.rule.tail
+          if ($null -ne $tl) {
+            Write-Host ("     хвост (лучший ход от +{0}R): сделок {1}, лучший ход {2}R, итог {3}R, отдано от пика {4}R" -f `
+                $tl.from_r, $tl.n, (Fmt $tl.avg_mfe_r), (Fmt $tl.avg_r), (Fmt $tl.avg_giveback_r))
+          }
+        }
+        $sm = $x.summary.($sp.Name + ".channel")
+        if ($null -ne $sm -and $null -ne $sm.curve) {
+          $ht = @($sm.halves | ForEach-Object { [double]$_.n * [double]$_.avg_r })
+          Write-Host ("     сумма {0}R (по половинам {1}), просадка {2}R" -f `
+              (Fmt $sm.curve.total_r), (Halves $ht), (Fmt $sm.curve.max_drawdown_r))
         }
       }
     }

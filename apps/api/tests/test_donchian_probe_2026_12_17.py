@@ -101,7 +101,8 @@ def test_exit_reasons_costs_and_best_move(monkeypatch):
     (r, _x, _h), d = _one(drop, AT05)
     assert d["reason"] == "reverse" and r == pytest.approx((98.4 - 100 - 0.1) / 4)
     (r, _x, _h), d = _one(drop, "channel")
-    assert d["reason"] == "channel" and d["mfe_r"] is None and r == pytest.approx((98.4 - 100 - 0.1) / 4)
+    assert d["reason"] == "channel" and r == pytest.approx((98.4 - 100 - 0.1) / 4)
+    assert d["mfe_r"] == pytest.approx(0.25), "лучший ход теперь и у канала (#donchian-late-tighten-2026-12-28)"
 
     # ни стопа, ни канала до конца данных → предел (время)
     up = _flat(30) + [entry] + [_bar(30 + i, 100 + i, 101.2 + i, 99.5 + i, 101 + i) for i in range(1, 11)]
@@ -123,9 +124,7 @@ def test_diag_changes_nothing_in_the_trades_and_costs_no_memory_in_the_wfo():
         for i0, sd, r, _xj, _held in b:
             d = full.diag(int(p["n"]), p["exit"], i0, sd)
             assert d["reason"] in REASONS and d["cost_r"] > 0
-            assert (d["mfe_r"] is None) == (p["exit"] == "channel")
-            if d["mfe_r"] is not None:
-                assert d["mfe_r"] >= 0
+            assert d["mfe_r"] is not None and d["mfe_r"] >= 0
             seen.add(d["reason"])
     assert plain._diag == {} and plain.diag(20, "channel", 100, "long") is None
     assert {"stop", "be", "trail", "channel"} <= seen
@@ -166,7 +165,7 @@ def test_probe_measures_fixed_cells_like_the_reference_cells():
         assert sum(d["rule"]["exit_share"].values()) == pytest.approx(1.0, abs=0.01)
         assert d["rule"]["avg_gross_r"] == pytest.approx(
             d["rule"]["avg_r"] + d["rule"]["avg_cost_r"] + d["rule"]["avg_funding_r"], abs=0.003)
-        assert (d["rule"]["mfe_reached"] is None) == (key == key0)
+        assert d["rule"]["mfe_reached"] is not None
     rows = P.table(res)
     assert {(r["cell"], r["side"]) for r in rows} == {(key0, "long"), (key1, "long")}
 

@@ -95,6 +95,29 @@ def neighbors_of(p: dict) -> list[dict]:
     return [{**p, "n": n} for n in GRID["n"] if n != int(p["n"])]
 
 
+def parse_late_tighten(exit_kind) -> dict | None:
+    """(#donchian-late-tighten-2026-12-28) Выходы только для пробы: выход по
+    каналу, а когда лучший ход сделки дошёл до trigger_r — выход теснее.
+      cxTT_MM — канал выхода сжимается до MM баров (не шире своего):
+                cx30_08 — с +3.0R канал 8;
+      caTT_KK — к каналу добавляется трейлинг KK/10 ATR входа от экстремума:
+                ca30_10 — с +3.0R стоп 1.0 ATR.
+    TT — порог в R ×10. Книги такие выходы не торгуют: donchian_engine.
+    parse_params, exit_for и live_exit_ok их не принимают."""
+    k = str(exit_kind or "")
+    if k[:2] not in ("cx", "ca"):
+        return None
+    parts = k[2:].split("_")
+    if len(parts) != 2 or not all(x.isdigit() for x in parts):
+        return None
+    trig, val = int(parts[0]) / 10.0, int(parts[1])
+    if trig <= 0 or val <= 0:
+        return None
+    if k.startswith("cx"):
+        return {"trigger_r": trig, "exit_n": val}
+    return {"trigger_r": trig, "trail_k": val / 10.0}
+
+
 def rolling_extreme(vals: list[float], n: int, take_max: bool) -> list[float | None]:
     """Максимум (минимум) vals[i−n:i] — окно ПРОШЛЫХ n баров, как у канала в
     htf_trend_test.donchian_signals; None, пока окна нет. O(len)."""
@@ -232,9 +255,12 @@ class SymbolData:
     def diag(self, n: int, exit_kind: str, i0: int, side: str) -> dict | None:
         """Разбор сделки (при keep_diag): причина выхода — stop (исходный стоп),
         be (стоп в безубытке), trail (трейлинг), reverse (обратный пробой
-        канала входа), channel (канал выхода), time (предел удержания); издержки
-        круга и funding в R; у выходов стопом за ценой — лучший ход в R до бара
-        выхода (бар выхода не в счёт: порядок цен внутри бара неизвестен)."""
+        канала входа), channel (канал выхода), tight (сжатый канал выхода у
+        пробы cx…), time (предел удержания); издержки круга и funding в R;
+        лучший ход в R до бара выхода (бар выхода стопом не в счёт: порядок цен
+        внутри бара неизвестен). (#donchian-late-tighten-2026-12-28) Лучший ход
+        теперь и у выхода по каналу: он нужен, чтобы видеть, сколько сделка
+        отдала от пика."""
         return self._diag.get((n, exit_kind, i0, side))
 
     def _simulate(self, n: int, exit_kind: str, i0: int, side: str, diag: dict | None = None) -> tuple | None:
@@ -261,13 +287,20 @@ class SymbolData:
         extreme = entry
         end = min(i0 + self.max_bars, self.L)
         o, h, l, c = self.o, self.h, self.l, self.c
-        rev = lvl = None
-        m = 0
+        rev = lvl = lvl2 = None
+        m = m2 = 0
+        lt = parse_late_tighten(exit_kind) if at is None and k is None else None
         if at is not None or k is not None:
             rev = self.reverse(n)[side]
         else:
             m = E.exit_n_of(n)
             lvl = self.lo(m) if is_long else self.hi(m)
+            if lt is not None and "exit_n" in lt:
+                m2 = min(m, int(lt["exit_n"]))
+                lvl2 = self.lo(m2) if is_long else self.hi(m2)
+        track = lt is not None or diag is not None        # лучший ход у канала — для пробы и сжатия
+        tight = False
+        pend = None
         be_r = at["be_r"] if at else 0.0
         be_done = False
         exit_px = None
@@ -278,7 +311,7 @@ class SymbolData:
         for j in range(i0, end):
             if pending:                                   # выход по сигналу прошлого бара — на открытии
                 exit_px, exit_j = o[j], j
-                reason = "reverse" if rev is not None else "channel"
+                reason = pend or ("reverse" if rev is not None else "channel")
                 break
             if is_long:
                 if l[j] <= stop:
@@ -322,8 +355,26 @@ class SymbolData:
                     why = "trail"
                 if j in rev:
                     pending = True
-            elif j >= m and ((c[j] < lvl[j]) if is_long else (c[j] > lvl[j])):
-                pending = True
+            else:
+                if track:
+                    if is_long:
+                        if h[j] > extreme:
+                            extreme = h[j]
+                    elif l[j] < extreme:
+                        extreme = l[j]
+                if lt is not None:
+                    if not tight and (extreme - entry) * sign / stop_dist >= lt["trigger_r"]:
+                        tight = True
+                    if tight and "trail_k" in lt:
+                        tr = extreme - sign * lt["trail_k"] * a
+                        if (tr > stop) if is_long else (tr < stop):
+                            stop = tr
+                            why = "trail"
+                if tight and lvl2 is not None:
+                    if j >= m2 and ((c[j] < lvl2[j]) if is_long else (c[j] > lvl2[j])):
+                        pending, pend = True, "tight"
+                elif j >= m and ((c[j] < lvl[j]) if is_long else (c[j] > lvl[j])):
+                    pending = True
         if exit_px is None:
             exit_j = end - 1
             if exit_j < i0 + 1:
@@ -334,7 +385,7 @@ class SymbolData:
         funding = H.FUNDING_PER_DAY_PCT * (exit_j - i0 + 1) * self.bar_days if is_long else 0.0
         if diag is not None:
             diag.update({"reason": reason, "cost_r": self.cost / risk_pct, "funding_r": funding / risk_pct,
-                         "mfe_r": (extreme - entry) * sign / stop_dist if rev is not None else None,
+                         "mfe_r": (extreme - entry) * sign / stop_dist,
                          "risk_pct": risk_pct, "entry": entry})
         return ((move - self.cost - funding) / risk_pct, exit_j, (exit_j - i0 + 1) * self.bar_days)
 

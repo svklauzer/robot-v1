@@ -36,6 +36,26 @@
 channel — канал выхода, time — предел удержания), у выходов стопом за ценой —
 доля сделок, дошедших до +0.5R / +1R / +2R до бара выхода.
 
+Набор late (#donchian-late-tighten-2026-12-28) — пересланное предложение
+28.12: выход по каналу, но когда лучший ход сделки дошёл до +3R, канал выхода
+сжимается или включается тесный трейлинг — «защитить крупную прибыль, не мешая
+сделке на старте». Задано ДО замера (28.12):
+  — вход — ячеек в деньгах: канал 55 без фильтров (1d) и канал 55 + EMA200 +
+    ADX20 + CHOP40 (4h, 1h); сторона — лонг; ТФ 1d, 4h, 1h;
+  — выходы: канал (как торгуют книги); cx30_08 — основной вариант: с +3.0R
+    канал выхода 8 баров вместо 20; соседи: cx40_08 (порог +4.0R), cx30_05
+    (канал 5), ca30_10 (с +3.0R к каналу добавляется трейлинг 1.0 ATR входа);
+  — основной вариант идёт дальше для ТФ и группы, только если (1) его клетка
+    получает accept пробы, (2) суммарный R выше, чем у канала, в обеих
+    половинах истории и (3) у всех трёх соседей суммарный R за всю историю не
+    ниже, чем у канала, — иначе улучшение держится на точном выборе чисел;
+  — даже тогда вариант не включается вручную: он добавляется в сетку подбора,
+    и книги переходят на него, только если его выберет walk-forward вне
+    выборки. Ячейка входа на 1d без фильтров, на 4h и 1h — с фильтрами;
+    чужой вход на ТФ — для сведения.
+К разбору добавлен хвост: у сделок, дошедших до +3R, — средний лучший ход,
+средний итог и сколько отдано от пика.
+
 Итог в книги НЕ пишется и торговлю не меняет: это исследование. Прогон в
 фоне, один за раз и не одновременно с подбором и donchian-tf-test.
 """
@@ -62,10 +82,35 @@ PROBE_SETS = {
         "n55.at05_10_12_06.ema200.adx20.chop40",
     ],
 }
+# 28.12, до прогона: позднее сжатие выхода, см. описание модуля
+PROBE_SETS["late"] = [
+    f"n55.{ex}.ema{e}.adx{a}.chop{c}"
+    for e, a, c in ((0, 0, 0), (200, 20, 40))
+    for ex in ("channel", "cx30_08", "cx40_08", "cx30_05", "ca30_10")
+]
 DEFAULT_SET = "be05"
 MAX_CELLS = 12
 SIDES = ("long", "short", "both")
 MFE_LEVELS = (0.5, 1.0, 2.0)
+TAIL_R = 3.0                    # хвост: сделки, дошедшие до +3R (порог сжатия набора late)
+
+
+def parse_cell(key) -> dict | None:
+    """Клетка пробы: клетка книги (donchian_engine.parse_params) или клетка с
+    выходом только для пробы (donchian_wfo.parse_late_tighten)."""
+    p = E.parse_params(key)
+    if p is not None:
+        return p
+    try:
+        n, ex, e, a, c = str(key).split(".")
+        q = {"n": int(n[1:]), "exit": ex, "ema": int(e[3:]), "adx": int(a[3:]), "chop": int(c[4:])}
+    except (ValueError, TypeError):
+        return None
+    if not (n.startswith("n") and e.startswith("ema") and a.startswith("adx") and c.startswith("chop")):
+        return None
+    if q["n"] < 2 or W.parse_late_tighten(ex) is None:
+        return None
+    return q
 
 
 def parse_cells(cells: str = "", preset: str = "") -> tuple[list[str] | None, str | None]:
@@ -79,7 +124,7 @@ def parse_cells(cells: str = "", preset: str = "") -> tuple[list[str] | None, st
         raw = list(PROBE_SETS[name])
     out: list[str] = []
     for c in raw:
-        p = E.parse_params(c)
+        p = parse_cell(c)
         if p is None:
             return None, f"клетка {c!r} не разобрана (пример: n20.at05_10_12_06.ema0.adx0.chop0)"
         key = E.params_key(p)
@@ -93,7 +138,7 @@ def parse_cells(cells: str = "", preset: str = "") -> tuple[list[str] | None, st
 class Diag:
     """Разбор сделок клетки одной стороны: суммы и счётчики, без списков."""
 
-    __slots__ = ("n", "r", "gross", "cost", "fund", "why", "mfe_n", "mfe_ge")
+    __slots__ = ("n", "r", "gross", "cost", "fund", "why", "mfe_n", "mfe_ge", "tail_n", "tail_mfe", "tail_r")
 
     def __init__(self):
         self.n = 0
@@ -101,6 +146,8 @@ class Diag:
         self.why: dict[str, int] = {}
         self.mfe_n = 0
         self.mfe_ge = {lv: 0 for lv in MFE_LEVELS}
+        self.tail_n = 0
+        self.tail_mfe = self.tail_r = 0.0
 
     def add(self, d: dict | None, r: float) -> None:
         if not d:
@@ -117,6 +164,10 @@ class Diag:
             for lv in MFE_LEVELS:
                 if m >= lv:
                     self.mfe_ge[lv] += 1
+            if m >= TAIL_R:
+                self.tail_n += 1
+                self.tail_mfe += m
+                self.tail_r += r
 
     def out(self) -> dict:
         if not self.n:
@@ -126,7 +177,14 @@ class Diag:
                 "avg_cost_r": round(self.cost / n, 3), "avg_funding_r": round(self.fund / n, 3),
                 "exit_share": {k: round(v / n, 3) for k, v in sorted(self.why.items())},
                 "mfe_reached": ({f"{lv:g}R": round(c / self.mfe_n, 3) for lv, c in self.mfe_ge.items()}
-                                if self.mfe_n else None)}
+                                if self.mfe_n else None),
+                # (#donchian-late-tighten-2026-12-28) хвост: сделки с лучшим ходом ≥ TAIL_R
+                "tail": ({"from_r": TAIL_R, "n": self.tail_n, "share": round(self.tail_n / n, 3),
+                          "avg_mfe_r": round(self.tail_mfe / self.tail_n, 3),
+                          "avg_r": round(self.tail_r / self.tail_n, 3),
+                          "avg_giveback_r": round((self.tail_mfe - self.tail_r) / self.tail_n, 3),
+                          "sum_r": round(self.tail_r, 2)}
+                         if self.tail_n else None)}
 
 
 def _diag_slot(sides: tuple[str, ...]) -> dict:
@@ -138,7 +196,7 @@ def probe_into(D: W.SymbolData, tf: str, key: str, k: int, sides: tuple[str, ...
     """Клетка по всей истории символа — как donchian_wfo.ref_into, но только
     нужные стороны: сделки, k случайных входов той же стороны на сделку с
     теми же выходами, соседи по каналу; разбор — у самой клетки."""
-    p = E.parse_params(key)
+    p = parse_cell(key)
     for role, q in [("main", p)] + [(f"n{q['n']}", q) for q in W.neighbors_of(p)]:
         st = store.setdefault(role, W._slot())
         rnd = random.Random(f"{D.sym}:probe:{tf}:{E.params_key(q)}")
@@ -230,14 +288,20 @@ def table(res: dict) -> list[dict]:
                 ch = x.get("checks") or {}
                 dg = ((c.get("diag") or {}).get(which) or {})
                 dr, dc = dg.get("rule") or {}, dg.get("ctrl") or {}
+                sm = ((x.get("summary") or {}).get(f"{which}.channel") or {})
+                halves = sm.get("halves") or []
                 rows.append({"group": group, "cell": key, "side": which, "verdict": x.get("verdict"),
                              "n": x.get("n"), "rule_r": x.get("rule_r"), "control_r": x.get("control_r"),
                              "rule_halves": ch.get("rule_halves"),
                              "edge_halves": ch.get("rule_minus_control_halves"),
                              "symbols_positive": ch.get("symbols_positive"),
+                             "total_r": (sm.get("curve") or {}).get("total_r"),
+                             "max_drawdown_r": (sm.get("curve") or {}).get("max_drawdown_r"),
+                             "halves_total_r": ([round(h["n"] * h["avg_r"], 2) if h.get("n") and h.get("avg_r") is not None
+                                                 else 0.0 for h in halves] if halves else None),
                              "gross_r": dr.get("avg_gross_r"), "control_gross_r": dc.get("avg_gross_r"),
                              "cost_r": dr.get("avg_cost_r"), "exit_share": dr.get("exit_share"),
-                             "mfe_reached": dr.get("mfe_reached")})
+                             "mfe_reached": dr.get("mfe_reached"), "tail": dr.get("tail")})
     return rows
 
 
