@@ -72,6 +72,7 @@ class LivePreflight:
         account = self._check_account_mode(client)
         robot_trades, paper_trades = self._book(db, bot)
         self._check_capital(db, bot, free)
+        self._check_capital_envelopes()
         universe = sorted({_swap_symbol(s) for s in settings.symbols_for(exchange)})
         self._check_markets(client, universe)
         self._check_exchange_activity(client, universe, robot_trades)
@@ -97,6 +98,25 @@ class LivePreflight:
             "summary": {status: sum(1 for c in self.checks if c["status"] == status)
                         for status in (OK, INFO, WARN, FAIL)},
         }
+
+    def _check_capital_envelopes(self) -> None:
+        """(#money-envelopes-2026-12-28) Доли контуров с реальными деньгами — не
+        больше 100% капитала: направленным в live должно найтись место рядом с
+        Дончианом и live-хеджами. Иначе их входы в live будут отклоняться до ордера."""
+        try:
+            from services import capital_envelopes as env
+
+            plan = env.money_plan(asking=env.DIRECTIONAL)
+        except Exception as exc:  # noqa: BLE001
+            self._add("capital_envelopes", FAIL, "Конверты капитала", f"не посчитаны: {exc}")
+            return
+        blocked = plan["blocked"].get(env.DIRECTIONAL)
+        if blocked:
+            self._add("capital_envelopes", FAIL, "Конверты капитала", blocked, plan=plan)
+            return
+        parts = ", ".join(f"{r['label']} {r['share_pct']:g}%" for r in plan["rows"])
+        self._add("capital_envelopes", OK, "Конверты капитала",
+                  f"в деньгах вместе с направленными: {parts}; запас {plan['reserve_pct']:g}%", plan=plan)
 
     def _check_ccxt(self) -> None:
         try:

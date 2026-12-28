@@ -90,6 +90,9 @@ def world(monkeypatch):
         return dict(reply) if isinstance(reply, dict) else reply
 
     monkeypatch.setattr(ExecutionEngine, "_live_mode", staticmethod(lambda: state["live"]))
+    # (#money-envelopes-2026-12-28) по умолчанию доля направленных помещается
+    state["money"] = None
+    monkeypatch.setattr(ExecutionEngine, "_money_block", staticmethod(lambda: state["money"]))
     monkeypatch.setattr(ExecutionEngine, "_exchange_position_base",
                         staticmethod(lambda route, pos: state["exchange_qty"]))
     monkeypatch.setattr(ExecutionEngine, "_submit_live", submit)
@@ -311,6 +314,34 @@ async def test_the_open_records_where_the_position_lives(world, reply, opened_as
     assert out["status"] == "opened"
     assert signal.plan_json["execution"]["mode"] == opened_as
     assert signal.plan_json["routing"] == ROUTING, "отметка затёрла маршрут сделки"
+
+
+@pytest.mark.anyio
+async def test_a_live_open_beyond_the_capital_envelopes_is_refused_before_the_order(world):
+    """(#money-envelopes-2026-12-28) Доля направленных не помещается рядом с
+    контурами в деньгах: отказ до ордера, без позиции и без останова робота —
+    это настройка долей, а не расхождение с биржей."""
+    world.engine.db.position = None
+    world.state["money"] = "направленные: доля 65% не помещается в 100% капитала"
+    out = await world.engine.open_paper_position(bot=SimpleNamespace(id=1), signal=_open_signal(),
+                                                 entry_price=1.42)
+    assert out["status"] == "rejected" and out["reason"].startswith("capital_envelope")
+    assert "не помещается" in out["reason"]
+    assert world.sent == [] and world.engine.db.added == [] and world.kills == []
+
+
+@pytest.mark.anyio
+async def test_paper_opens_do_not_consult_the_capital_envelopes(world, monkeypatch):
+    def boom():
+        raise AssertionError("бумага не должна спрашивать конверты денег")
+
+    world.engine.db.position = None
+    world.state["live"] = False
+    world.state["reply"] = None
+    monkeypatch.setattr(ExecutionEngine, "_money_block", staticmethod(boom))
+    out = await world.engine.open_paper_position(bot=SimpleNamespace(id=1), signal=_open_signal(),
+                                                 entry_price=1.42)
+    assert out["status"] == "opened"
 
 
 # ── жизненный цикл: сделка не закрывается при отказе биржи ───────────────────

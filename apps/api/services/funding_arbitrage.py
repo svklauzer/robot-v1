@@ -453,6 +453,13 @@ class FundingArbEngine:
                 raise RuntimeError(
                     "live funding arbitrage requires ENABLE_FUNDING_ARB, ENABLE_FUTURES and ENABLE_LIVE_ORDERS"
                 )
+            # (#money-envelopes-2026-12-28) доля арбитража должна помещаться в 100%
+            # капитала рядом с контурами, которые уже в деньгах (Дончиан и др.)
+            from services import capital_envelopes
+
+            money_blocked = capital_envelopes.money_block(capital_envelopes.ARB)
+            if money_blocked:
+                raise RuntimeError(f"capital_envelope — {money_blocked}")
             # Через безопасное ядро: идемпотентность (clientOrderId), плечо, dry_run.
             # LIVE_EXECUTOR сам решает off/dry_run/live по LIVE_EXECUTION_MODE.
             from services.live_executor import LIVE_EXECUTOR

@@ -82,8 +82,14 @@ def test_open_hedges_keep_the_envelope_even_when_disabled(monkeypatch):
     assert "держит позиции" in shares["_detail"][ce.ARB]
 
 
-def test_total_never_exceeds_one_hundred(monkeypatch):
-    """Передача доли не должна создавать капитал из воздуха."""
+def test_release_does_not_create_capital(monkeypatch):
+    """Передача доли не должна создавать капитал из воздуха: сумма действующих
+    долей равна сумме заданных.
+
+    (#money-envelopes-2026-12-28) Проверка «≤ 100%» отсюда ушла: по решению
+    владельца 28.12 в 100% входят только контуры с реальными деньгами
+    (capital_envelopes.money_plan, tests/test_money_envelopes_2026_12_28.py),
+    а заданные доли вместе с бумажными могут быть больше 100."""
     monkeypatch.setattr(settings, "ENABLE_FUNDING_ARB", False, raising=False)
     monkeypatch.setattr(ce, "_arb_holds", lambda db: False)
     monkeypatch.setattr(ce, "_grid_holds", lambda: False)
@@ -92,5 +98,4 @@ def test_total_never_exceeds_one_hundred(monkeypatch):
     shares = ce.effective_shares(db=None)
     total = sum(v for k, v in shares.items() if not k.startswith("_"))
 
-    assert total <= 100.0 + 1e-9
     assert total == pytest.approx(sum(ce.configured_shares().values()))

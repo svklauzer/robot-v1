@@ -180,6 +180,11 @@ def system_capital_envelopes():
         directional_lev = float(LIVE_EXECUTOR._leverage_value(configured_lev))
         grid_lev = max(1.0, float(getattr(settings, "GRID_LEVERAGE", 1.0) or 1.0))
 
+        # (#money-envelopes-2026-12-28) в 100% — только контуры с реальными деньгами;
+        # своя сессия: чтение плана не должно ломать запросы ниже
+        money = envelopes.money_plan()
+        money_rows = {r["contour"]: r for r in money["rows"]}
+
         contours = []
         total_used = 0.0
         # Плечо у контуров РАЗНОЕ, и общим множителем его давать нельзя:
@@ -224,6 +229,9 @@ def system_capital_envelopes():
                 # чем ему отведено (возможен, если позиции открыты до правки долей).
                 "over_envelope": bool(used is not None and used > envelope + 0.01),
                 "note": (shares.get("_detail") or {}).get(key),
+                # в деньгах — доля входит в 100%; иначе бумага (доля — для расчёта размера)
+                "money": key in money_rows,
+                "money_blocked": (money["blocked"] or {}).get(key),
             })
 
         return {
@@ -254,8 +262,12 @@ def system_capital_envelopes():
                     for k in (envelopes.DIRECTIONAL, envelopes.ARB, envelopes.GRID)), 2
             ),
             "released_pct": round(float(shares.get("_released_pct", 0.0)), 2),
-            # Остаток до 100% — намеренный запас на просадку и комиссии.
-            "reserve_pct": round(100.0 - sum(configured.values()), 2),
+            # (#money-envelopes-2026-12-28) Сумма долей контуров с реальными деньгами и
+            # остаток до 100% — запас на просадку и комиссии. Доли бумажных контуров
+            # (configured_total_pct может быть больше 100) в него не входят.
+            "money_total_pct": round(float(money["used_pct"]), 2),
+            "reserve_pct": round(float(money["reserve_pct"]), 2),
+            "money": money,
             "contours": contours,
             "arb_leg_notional_usdt": envelopes.arb_leg_notional(equity=equity, db=db),
         }

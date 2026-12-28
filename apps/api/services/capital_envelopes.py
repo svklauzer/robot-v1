@@ -42,6 +42,24 @@
 держат live-позиции. На бумаге и в dry_run денег он не занимает, и доля
 отдаётся направленным — внутридневная бумага не меняется, пока Дончиан не в
 live. Занятость — маржа его live-позиций (изолированная маржа на бирже).
+
+Деньги и бумага (#money-envelopes-2026-12-28)
+---------------------------------------------
+Решение владельца 28.12: в сумму 100% входят только контуры, которые держат
+или могут держать реальные деньги, — Дончиан в live (настроен или держит
+live-позиции), направленные при глобальном live (LIVE_EXECUTION_MODE=live и
+ENABLE_LIVE_ORDERS), арбитраж с открытыми live-хеджами или при открытии
+live-хеджа. У сетки (v1 и v2) живого исполнения нет — это бумага. Доли бумажных
+контуров остаются для их расчёта размера и в 100% не входят: Дончиан может
+держать 100%, пока остальные контуры на бумаге.
+
+Порядок (money_plan): сначала контуры, которые уже держат деньги (их не снять),
+затем настроенные — Дончиан, направленные, арбитраж. Контур, чья доля не
+помещается в остаток до 100%, не открывает новых позиций реальными деньгами:
+направленные получают отказ до ордера (execution_engine), у Дончиана — блокер
+live (новые входы идут в dry_run), у арбитража — ошибка открытия live-хеджа.
+Выходы и сопровождение открытых позиций не блокируются никогда. Причина видна
+в /live/preflight, /donchian/live и на странице Health.
 """
 from __future__ import annotations
 
@@ -217,6 +235,118 @@ def effective_shares(db=None) -> dict[str, float]:
     shares["_released_pct"] = released
     shares["_detail"] = detail  # type: ignore[assignment]
     return shares
+
+
+# ── деньги: сумма ≤ 100% у контуров с реальными деньгами (#money-envelopes-2026-12-28) ──
+MONEY_ORDER = (DONCHIAN, DIRECTIONAL, ARB)
+LABELS = {DONCHIAN: "Дончиан", DIRECTIONAL: "направленные", ARB: "арбитраж", GRID: "сетка"}
+SHARE_KEYS = {DONCHIAN: "DONCHIAN_ENVELOPE_PCT", DIRECTIONAL: "CAPITAL_ENVELOPE_DIRECTIONAL_PCT",
+              ARB: "CAPITAL_ENVELOPE_ARB_PCT", GRID: "CAPITAL_ENVELOPE_GRID_PCT"}
+_EPS = 1e-9
+
+
+def directional_live() -> bool:
+    """Ордера направленных реально уходят на биржу: глобальный режим исполнения
+    live (LIVE_EXECUTION_MODE=live и ENABLE_LIVE_ORDERS). Дончиан передаёт свой
+    режим явно и от глобального не зависит."""
+    try:
+        from services.live_executor import LiveExecutor
+
+        return bool(LiveExecutor.is_live())
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _directional_holds_money(db) -> bool:
+    """Направленные держат реальные деньги: глобальный live и занятая маржа
+    сделок. Неизвестно — держат."""
+    if not directional_live():
+        return False
+    used = used_usdt(DIRECTIONAL, db=db)
+    return used is None or used > 0
+
+
+def _arb_holds_money(db) -> bool:
+    """Открытые live-хеджи арбитража (бумажные денег не занимают). Неизвестно — держат."""
+    if db is None:
+        return True
+    try:
+        from models.funding_arbitrage import FundingArbPosition
+
+        return db.query(FundingArbPosition).filter(
+            FundingArbPosition.status == "open", FundingArbPosition.mode == "live"
+        ).count() > 0
+    except Exception:  # noqa: BLE001
+        return True
+
+
+def _money_plan(db, asking: str | None) -> dict:
+    shares = effective_shares(db)
+    holds = {DONCHIAN: _donchian_holds(), DIRECTIONAL: _directional_holds_money(db),
+             ARB: _arb_holds_money(db)}
+    wants = {DONCHIAN: donchian_live_configured(), DIRECTIONAL: directional_live(), ARB: False}
+    if asking in wants:
+        wants[asking] = True
+    order = ([c for c in MONEY_ORDER if holds[c]]
+             + [c for c in MONEY_ORDER if wants[c] and not holds[c]])
+    released = float(shares.get("_released_pct", 0.0) or 0.0)
+    used, rows, blocked = 0.0, [], {}
+    for c in order:
+        share = float(shares.get(c, 0.0) or 0.0)
+        before = used
+        fits = before + share <= 100.0 + _EPS
+        if fits or holds[c]:
+            used += share      # держащий занимает деньги, даже если не помещается
+        row = {"contour": c, "label": LABELS[c], "share_pct": round(share, 4), "holds": holds[c],
+               "fits": fits}
+        if not fits:
+            taken = ", ".join(f"{r['label']} {r['share_pct']:g}%" for r in rows if r["fits"] or r["holds"])
+            extra = (f" ({share - released:g}% своих + {released:g}% выключенных контуров)"
+                     if c == DIRECTIONAL and released > 0 else "")
+            blocked[c] = (f"{LABELS[c]}: доля {share:g}%{extra} не помещается в 100% капитала — "
+                          f"в деньгах уже {taken or 'ничего'}, итого {before + share:g}%. Новые позиции "
+                          f"реальными деньгами не открываются, выходы работают. Уменьшить {SHARE_KEYS[c]} "
+                          f"или долю контуров, которые уже в деньгах.")
+            row["reason"] = blocked[c]
+        rows.append(row)
+    in_money = {r["contour"] for r in rows}
+    return {"rows": rows, "used_pct": round(used, 4), "reserve_pct": round(100.0 - used, 4),
+            "blocked": blocked,
+            "paper": [c for c in (DIRECTIONAL, ARB, GRID, DONCHIAN) if c not in in_money]}
+
+
+def money_plan(db=None, asking: str | None = None) -> dict:
+    """Контуры с реальными деньгами и помещаются ли они в 100% капитала.
+
+    rows — в порядке распределения: уже держащие деньги, затем настроенные
+    (Дончиан → направленные → арбитраж); share_pct — действующая доля (у
+    направленных — с переданными долями выключенных контуров: их они тоже могут
+    занять). fits=False — новые позиции реальными деньгами этому контуру
+    закрыты (причина в blocked). asking — контур, который собирается открыть
+    позицию деньгами сейчас: считается, даже если пока не настроен и пуст.
+    Без сессии БД открывается своя; ошибка чтения — «держит» (консервативно)."""
+    if db is not None:
+        return _money_plan(db, asking)
+    try:
+        from core.db import SessionLocal
+
+        own = SessionLocal()
+    except Exception:  # noqa: BLE001
+        return _money_plan(None, asking)
+    try:
+        return _money_plan(own, asking)
+    finally:
+        own.close()
+
+
+def money_block(contour: str, db=None) -> str | None:
+    """Почему контур не может открыть новую позицию реальными деньгами (None —
+    может). Посчитать не удалось — не может: неизвестность не повод занимать
+    деньги, которые, возможно, уже обещаны."""
+    try:
+        return money_plan(db, asking=contour)["blocked"].get(contour)
+    except Exception as exc:  # noqa: BLE001
+        return f"конверты капитала не посчитаны: {type(exc).__name__}: {exc}"[:300]
 
 
 def used_usdt(contour: str, db=None, bot_id: int | None = None) -> float | None:

@@ -265,7 +265,38 @@ def live_blockers(book) -> list[str]:
         out.append("kill switch не прочитан (нет БД)")
     elif ks:
         out.append("kill switch владельца включён")
+    # (#money-envelopes-2026-12-28) доля Дончиана должна помещаться в 100% капитала
+    # рядом с контурами, которые уже держат деньги; выходы это не трогает
+    money = _money_block()
+    if money:
+        out.append(money)
     return out
+
+
+_MONEY_CACHE: dict = {}
+_MONEY_TTL_SEC = 30.0
+
+
+def _money_block() -> str | None:
+    """Почему Дончиан не может открыть позицию реальными деньгами по конвертам
+    (#money-envelopes-2026-12-28). live_blockers зовётся на каждом тике каждой
+    книги, а план конвертов читает БД, поэтому ответ живёт 30 с: порядок
+    распределения постоянный, и за это время перерасход не возникнет — контур,
+    который не помещается, не откроется и деньги не займёт."""
+    import time
+
+    now = time.monotonic()
+    hit = _MONEY_CACHE.get("value")
+    if hit is not None and now - hit[0] < _MONEY_TTL_SEC:
+        return hit[1]
+    try:
+        from services import capital_envelopes
+
+        value = capital_envelopes.money_block(capital_envelopes.DONCHIAN)
+    except Exception as exc:  # noqa: BLE001 — неизвестно → деньгами не открываем
+        value = f"конверты капитала не посчитаны: {type(exc).__name__}"
+    _MONEY_CACHE["value"] = (now, value)
+    return value
 
 
 def entry_mode(book, symbol: str, side: str | None = None) -> str:

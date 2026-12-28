@@ -218,6 +218,26 @@ class ExecutionEngine:
                 "qty_meta": qty_meta,
             }
 
+        # (#money-envelopes-2026-12-28) В live новая позиция направленных — только
+        # если их доля помещается в 100% капитала рядом с контурами, которые уже в
+        # деньгах (Дончиан, live-хеджи). Отказ — до ордера и без останова робота:
+        # это настройка долей, а не расхождение с биржей. Выходы не проверяются.
+        if self._live_mode():
+            money_blocked = self._money_block()
+            if money_blocked:
+                from core.logging import get_logger, log_event
+                import logging as _logging
+
+                log_event(get_logger(__name__), _logging.WARNING, "live_open_capital_envelope",
+                          signal_id=signal.id, symbol=signal.symbol, reason=money_blocked)
+                return {
+                    "status": "rejected",
+                    "reason": f"capital_envelope — {money_blocked}",
+                    "order": None,
+                    "position": None,
+                    "plan": plan,
+                }
+
         # Ордер ОТПРАВЛЯЕМ ДО записи позиции. Порядок важен: в live отказ биржи
         # (кэп нотионала, недостаток маржи, отклонённый символ) не должен
         # оставлять систему с позицией, которой на бирже нет — иначе все
@@ -733,6 +753,18 @@ class ExecutionEngine:
             return bool(LIVE_EXECUTOR.is_live())
         except Exception:  # noqa: BLE001
             return False
+
+    @staticmethod
+    def _money_block() -> str | None:
+        """(#money-envelopes-2026-12-28) Почему новая позиция направленных не может
+        уйти реальными деньгами (None — может). Своя сессия БД: чтение конвертов
+        не должно ломать транзакцию открытия."""
+        try:
+            from services import capital_envelopes
+
+            return capital_envelopes.money_block(capital_envelopes.DIRECTIONAL)
+        except Exception as exc:  # noqa: BLE001 — неизвестно → деньгами не открываем
+            return f"конверты капитала не посчитаны: {type(exc).__name__}: {exc}"[:300]
 
     @staticmethod
     def _exchange_position_base(route, position) -> float | None:

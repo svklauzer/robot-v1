@@ -41,12 +41,21 @@ def _no_grid_cycles(monkeypatch):
     monkeypatch.setattr(settings, "DONCHIAN_EXECUTION_MODE", "paper", raising=False)
 
 
-def test_configured_shares_never_exceed_capital():
-    """Главный инвариант: обещать больше 100% депозита нельзя."""
-    shares = env.configured_shares()
-    assert sum(shares.values()) <= 100.0, (
-        f"сумма конвертов {sum(shares.values())}% > 100% — контуры обещают "
-        "больше, чем есть на счёте"
+def test_money_shares_of_the_code_defaults_never_exceed_capital(monkeypatch):
+    """Главный инвариант: обещать больше 100% депозита нельзя.
+
+    (#money-envelopes-2026-12-28) Решение владельца 28.12: считаются только
+    контуры с реальными деньгами (capital_envelopes.money_plan); доли бумажных
+    в 100% не входят, поэтому сумма заданных долей может быть больше 100.
+    Распределение на любых долях — tests/test_money_envelopes_2026_12_28.py.
+    Здесь — дефолты кода: Дончиан в live, остальные на бумаге."""
+    monkeypatch.setattr(settings, "DONCHIAN_EXECUTION_MODE", "live", raising=False)
+    monkeypatch.setattr(env, "_arb_holds_money", lambda db: False)
+    monkeypatch.setattr(env, "_directional_holds_money", lambda db: False)
+    plan = env.money_plan(db=_EmptyDB())
+    assert plan["blocked"] == {}, plan["blocked"]
+    assert plan["used_pct"] <= 100.0, (
+        f"контуры с деньгами обещают {plan['used_pct']}% > 100% — больше, чем есть на счёте"
     )
 
 

@@ -152,7 +152,12 @@ def test_funding_arb_requires_futures_when_enabled():
     assert "ENABLE_FUNDING_ARB requires ENABLE_FUTURES=true for HTX swap hedge" in cfg.production_blockers()
 
 
-def test_live_open_uses_one_htx_client_for_spot_and_swap_orders():
+def test_live_open_uses_one_htx_client_for_spot_and_swap_orders(monkeypatch):
+    # (#money-envelopes-2026-12-28) тест про ноги хеджа, а не про конверты:
+    # доля арбитража помещается в 100% капитала
+    from services import capital_envelopes
+
+    monkeypatch.setattr(capital_envelopes, "money_block", lambda contour, db=None: None)
     db = _db_session()
     old_enabled = settings.ENABLE_FUNDING_ARB
     old_futures = settings.ENABLE_FUTURES
@@ -225,6 +230,38 @@ def test_live_open_uses_one_htx_client_for_spot_and_swap_orders():
         settings.ENABLE_LIVE_ORDERS = old_live
         settings.LIVE_EXECUTION_MODE = old_exec_mode
         settings.LIVE_MAX_ORDER_NOTIONAL_USDT = old_cap
+        db.close()
+
+
+def test_live_hedge_is_refused_when_its_share_does_not_fit(monkeypatch):
+    """(#money-envelopes-2026-12-28) Доля арбитража не помещается в 100% рядом
+    с контурами в деньгах (Дончиан 100%): live-хедж не открывается, ни одна
+    нога не уходит на биржу."""
+    from services import capital_envelopes
+    from services.live_executor import LIVE_EXECUTOR
+
+    for key, value in (("ENABLE_FUNDING_ARB", True), ("ENABLE_FUTURES", True), ("ENABLE_LIVE_ORDERS", True),
+                       ("LIVE_EXECUTION_MODE", "live"), ("LIVE_MAX_ORDER_NOTIONAL_USDT", 1000.0)):
+        monkeypatch.setattr(settings, key, value, raising=False)
+    asked = []
+    monkeypatch.setattr(capital_envelopes, "money_block",
+                        lambda contour, db=None: asked.append(contour) or "арбитраж: доля 20% не помещается")
+    sent = []
+    monkeypatch.setattr(LIVE_EXECUTOR, "place_market", lambda *a, **k: sent.append(a))
+    db = _db_session()
+    try:
+        opportunity = FundingArbOpportunity(
+            symbol="BTC/USDT", spot_symbol="BTC/USDT", swap_symbol="BTC/USDT:USDT", funding_rate=0.001,
+            annualized_rate_pct=109.5, spot_price=100.0, swap_price=100.0, basis_pct=0.0,
+            estimated_edge_pct=0.1, status="candidate",
+        )
+        db.add(opportunity)
+        db.flush()
+        with pytest.raises(RuntimeError, match="capital_envelope"):
+            FundingArbEngine(client=FakeLiveHTXFundingClient()).open_hedge(
+                db, opportunity.id, notional_usdt=100, mode="live")
+        assert asked == [capital_envelopes.ARB] and sent == []
+    finally:
         db.close()
 
 

@@ -246,6 +246,22 @@ def test_each_rule_of_the_transition_blocks_live(cfg, ex, monkeypatch, change, e
     assert dl.entry_mode(book, SYM) == "dry_run"
 
 
+def test_capital_envelopes_block_donchian_live_when_its_share_does_not_fit(cfg, ex, monkeypatch):
+    """(#money-envelopes-2026-12-28) Доля Дончиана не помещается в 100% рядом с
+    контурами, которые уже держат деньги: блокер live, новые входы — dry_run."""
+    from services import capital_envelopes as env
+
+    monkeypatch.setattr(dl, "_MONEY_CACHE", {})
+    monkeypatch.setattr(env, "money_block", lambda contour, db=None: None)
+    book = _ready(de.DonchianEngine(FakeMarket({}, {})))
+    assert dl.live_blockers(book) == []
+    monkeypatch.setattr(dl, "_MONEY_CACHE", {})
+    monkeypatch.setattr(env, "money_block", lambda contour, db=None: (
+        "Дончиан: доля 100% не помещается в 100% капитала" if contour == env.DONCHIAN else None))
+    assert any("не помещается" in b for b in dl.live_blockers(book))
+    assert dl.entry_mode(book, SYM) == "dry_run"
+
+
 def test_dry_run_evidence_kill_switch_and_halt_block_live(cfg, ex, monkeypatch):
     book = _ready(de.DonchianEngine(FakeMarket({}, {})), evidence=2)
     assert any("dry_run: чистых входов 2/3" in b for b in dl.live_blockers(book))

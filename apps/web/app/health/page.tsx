@@ -510,11 +510,12 @@ export default function HealthPage() {
 
           <div className="mb-4 grid grid-cols-2 gap-3 md:grid-cols-4">
             <MiniStat label="Задано всего" value={`${envelopes.configured_total_pct}%`} tone="good" />
-            {/* Больше 100% — контуры обещают больше, чем есть на счёте */}
+            {/* (#money-envelopes-2026-12-28) В 100% входят только контуры с реальными
+                деньгами; больше 100% — они обещают больше, чем есть на счёте */}
             <MiniStat
-              label="Действует"
-              value={`${envelopes.effective_total_pct}%`}
-              tone={envelopes.effective_total_pct > 100 ? "bad" : "good"}
+              label="В деньгах"
+              value={`${envelopes.money_total_pct ?? envelopes.effective_total_pct}%`}
+              tone={(envelopes.money_total_pct ?? envelopes.effective_total_pct) > 100 ? "bad" : "good"}
             />
             <MiniStat
               label="Передано направленным"
@@ -538,7 +539,19 @@ export default function HealthPage() {
               return (
                 <div key={c.contour} className="rounded-xl border border-emerald-900/50 bg-slate-950/40 p-3">
                   <div className="flex flex-wrap items-baseline justify-between gap-2">
-                    <span className="text-sm text-emerald-100">{c.label}</span>
+                    <span className="text-sm text-emerald-100">
+                      {c.label}
+                      {/* деньги — доля входит в 100%; бумага — доля только для расчёта размера */}
+                      {c.money != null && (
+                        <span
+                          className={`ml-2 rounded px-1.5 py-0.5 text-[10px] ${
+                            c.money ? "bg-emerald-900/60 text-emerald-200" : "bg-slate-800 text-slate-400"
+                          }`}
+                        >
+                          {c.money ? "деньги" : "бумага"}
+                        </span>
+                      )}
+                    </span>
                     <span className="text-sm text-emerald-100/70">
                       {c.effective_pct !== c.configured_pct && (
                         <span className="mr-2 text-xs text-emerald-100/40 line-through">
@@ -592,6 +605,9 @@ export default function HealthPage() {
 
                   {c.note && (
                     <div className="mt-1 text-[11px] text-sky-300/70">{c.note}</div>
+                  )}
+                  {c.money_blocked && (
+                    <div className="mt-1 text-[11px] text-red-300">{c.money_blocked}</div>
                   )}
                 </div>
               );

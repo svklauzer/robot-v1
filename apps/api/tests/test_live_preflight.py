@@ -69,6 +69,12 @@ def _settings(monkeypatch):
     for key in ("OKX_API_KEY", "OKX_API_SECRET", "OKX_API_PASSPHRASE"):
         monkeypatch.setattr(settings, key, "set")
     monkeypatch.setattr(settings, "TREND_MARGIN_MODE", "isolated")
+    # (#money-envelopes-2026-12-28) чистый счёт — доля направленных помещается в
+    # 100% капитала; отказ по конвертам — tests/test_money_envelopes_2026_12_28.py
+    from services import capital_envelopes
+
+    monkeypatch.setattr(capital_envelopes, "money_plan", lambda db=None, asking=None: {
+        "rows": [], "used_pct": 0.0, "reserve_pct": 100.0, "blocked": {}, "paper": []})
     monkeypatch.setattr(settings, "ENABLE_FUTURES", True)
     monkeypatch.setattr(settings, "ENABLE_FUTURES_EXECUTION", True)
     monkeypatch.setattr(settings, "FUTURES_LEVERAGE", 1)
