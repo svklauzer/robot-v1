@@ -8,7 +8,8 @@ services/donchian_*.py). Таблицы базы не тронуты: истор
 хеджей и сеток осталась.
 
 Фоновые циклы: книги Дончиана, подписки, доставка Telegram, сверка платежей,
-замер исходящей сети, память процесса.
+замер исходящей сети, память процесса. Сделки книг уходят подписчикам в каналы
+VIP/FREE (#donchian-signals-2026-12-28, services/donchian_signals.py).
 """
 import asyncio
 import logging
@@ -47,6 +48,9 @@ logger = get_logger(__name__)
 
 donchian_task = None
 donchian_loop_enabled = True
+# (#donchian-signals-2026-12-28) сверка сигналов для каналов — отдельной задачей:
+# пауза на лимите Telegram не задерживает тик книг
+donchian_signals_task = None
 
 subscription_task = None
 subscription_loop_enabled = True
@@ -72,7 +76,7 @@ async def background_donchian_loop():
     (#bury-cascade-2026-12-28) Раньше тик жил в цикле сетки и не шёл бы без
     модуля сетки; сетка удалена — у Дончиана свой цикл.
     """
-    global donchian_loop_enabled
+    global donchian_loop_enabled, donchian_signals_task
 
     await asyncio.sleep(35)
     dch = None
@@ -96,9 +100,24 @@ async def background_donchian_loop():
                             await SignalBroadcaster().send_owner_alert(alert["title"], alert["body"])
                         except Exception as e:  # noqa: BLE001 — алерт не роняет цикл
                             log_event(logger, logging.WARNING, "donchian_alert_failed", error=str(e))
+                # (#donchian-signals-2026-12-28) сделки книг → каналы VIP/FREE;
+                # одна сверка за раз, следующая — после её завершения
+                if donchian_signals_task is None or donchian_signals_task.done():
+                    donchian_signals_task = asyncio.create_task(_donchian_signals_sync())
         except Exception as e:  # noqa: BLE001
             log_event(logger, logging.ERROR, "donchian_loop_error", error_type=type(e).__name__, error=str(e))
         await asyncio.sleep(interval)
+
+
+async def _donchian_signals_sync():
+    """Сверка книг с реестром объявленных сигналов (services/donchian_signals.py).
+    Ошибки остаются внутри: сверка пишет их в лог и в /reports/signals."""
+    try:
+        from services import donchian_signals
+
+        await donchian_signals.sync()
+    except Exception as e:  # noqa: BLE001
+        log_event(logger, logging.ERROR, "donchian_signals_task_error", error_type=type(e).__name__, error=str(e))
 
 
 async def background_subscription_loop():
@@ -338,8 +357,8 @@ async def lifespan(app: FastAPI):
     telegram_delivery_loop_enabled = False
     payment_reconciliation_loop_enabled = False
     # незакрытые задачи держат event loop при остановке инстанса
-    for task in (donchian_task, subscription_task, telegram_delivery_task, payment_reconciliation_task,
-                 egress_monitor_task, memory_log_task):
+    for task in (donchian_task, donchian_signals_task, subscription_task, telegram_delivery_task,
+                 payment_reconciliation_task, egress_monitor_task, memory_log_task):
         if task:
             task.cancel()
 

@@ -184,41 +184,4 @@ class SignalBroadcaster:
 
     async def send_owner_alert(self, title: str, body: str):
         text = f"🧭 {title}\n\n{body}"
-        await self.send_message(settings.TELEGRAM_OWNER_CHAT_ID, text, message_type="owner_alert")
-
-    async def send_signal_to_clients(self, signal: dict, confidence: float, grade: str | None = None):
-        """
-        Legacy method — kept for compatibility.
-        New logic goes through TelegramRouter.
-        """
-        side = signal["action"].upper()
-        emoji = "🟢" if side == "LONG" else "🔴"
-        grade_text = grade or "N/A"
-
-        text = (
-            f"{emoji} {signal['symbol']} {side}\n\n"
-            f"🎯 Вход: {signal['entry_zone'][0]} - {signal['entry_zone'][1]}\n"
-            f"🛑 Стоп: {signal['stop_price']}\n"
-            f"✅ TP1: {signal['tp']['tp1']}\n"
-            f"✅ TP2: {signal['tp']['tp2']}\n\n"
-            f"🏆 Класс сигнала: {grade_text}\n"
-            f"📊 Уверенность: {round(confidence, 1)}%\n"
-            f"🧠 Логика: {signal['reason']}\n\n"
-            f"⚠️ Не финансовая рекомендация. Соблюдайте риск-менеджмент."
-        )
-
-        await self.send_message(
-            settings.TELEGRAM_VIP_SIGNALS_CHAT_ID, text, message_type="legacy_vip_signal"
-        )
-
-    async def send_signal_update(self, symbol: str, text_status: str, extra: str = ""):
-        """
-        Legacy method — kept for compatibility.
-        """
-        text = f"📌 {symbol}\n{text_status}"
-        if extra:
-            text += f"\n{extra}"
-
-        await self.send_message(
-            settings.TELEGRAM_VIP_SIGNALS_CHAT_ID, text, message_type="legacy_vip_update"
-        )
+        return await self.send_message(settings.TELEGRAM_OWNER_CHAT_ID, text, message_type="owner_alert")

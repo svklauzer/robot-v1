@@ -2184,6 +2184,14 @@ class Settings(BaseSettings):
     DONCHIAN_TIMEFRAMES: str = "1d,4h,1h"
     # (#bury-cascade-2026-12-28) период фонового тика книг — свой цикл после удаления сетки
     DONCHIAN_TICK_INTERVAL_SEC: float = 20.0
+    # (#donchian-signals-2026-12-28) Сделки книг из DONCHIAN_LIVE_TIMEFRAMES — подписчикам
+    # в каналы VIP/FREE (services/donchian_signals.py): вход, выход, перенос стопа.
+    # Вход старше MAX_ENTRY_AGE_MIN не объявляется (сервис лежал — старый пробой не
+    # догоняем); перенос стопа — когда он ушёл на STOP_STEP_R исходного риска или
+    # впервые в безубыток.
+    DONCHIAN_SIGNALS_ENABLED: bool = True
+    DONCHIAN_SIGNALS_MAX_ENTRY_AGE_MIN: float = 60.0
+    DONCHIAN_SIGNALS_STOP_STEP_R: float = 0.5
     # Вариант правила по таймфрейму — фильтры таблицы владельца 10.12: "4h:ema200",
     # "1h:adx20", "15m:liquid_hours"; 11.12 — "5m:costcap" (вход, только если
     # издержки круга ≤ 0.2R). Пусто — без фильтра. Вариант идёт в деньги,

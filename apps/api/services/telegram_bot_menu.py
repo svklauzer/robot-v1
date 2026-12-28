@@ -123,7 +123,7 @@ class TelegramBotMenuService:
                     resp.invoice = {
                         "chat_id": chat_id,
                         "title": (plan.title if plan else plan_code),
-                        "description": f"VIP-доступ Finmt на {plan.duration_days if plan else ''} дней. Полные сигналы: входы, стопы, тейки.",
+                        "description": f"VIP-доступ Finmt на {plan.duration_days if plan else ''} дней. Полные сигналы: входы, стопы и сопровождение до выхода.",
                         "payload": f"vip:{payment.id}",
                         "stars_amount": stars,
                     }
@@ -273,7 +273,7 @@ class TelegramBotMenuService:
         status_line = f"\n\nВаш статус: {subscriber.status} до {subscriber.expires_at}" if subscriber else "\n\nVIP пока не активирован. Можно посмотреть тарифы или создать checkout."
         return (
             "🤖 Finmt Robot\n\n"
-            "Сигналы, уровни входа/стопа/TP, сопровождение и отчеты.\n"
+            "Сигналы трендовой системы Дончиана: вход, стоп, сопровождение до выхода и отчёты.\n"
             "Выберите действие ниже или используйте команды /plans /pay /status /subscription_status /htx /help /support."
             f"{status_line}"
         )
@@ -369,7 +369,9 @@ class TelegramBotMenuService:
             "ℹ️ FAQ и риски\n\n"
             "Сигналы не являются финансовой рекомендацией. Нет гарантированной прибыли. "
             "Используйте риск-менеджмент, ограничивайте плечо и не торгуйте средствами, которые не готовы потерять. "
-            "Перед live-режимом система проходит paper/live-shadow gates. "
+            "Сигналы — сделки, которые торгует робот: трендовая система Дончиана (пробой канала, стоп от "
+            "волатильности, выход по каналу или трейлингом). У такой системы много небольших убытков и редкие "
+            "крупные прибыльные сделки — оценивайте серию, а не одну сделку. "
             "Маркетинговый бонус: /htx выдаёт пробный VIP после регистрации по партнёрской ссылке HTX."
         )
 
