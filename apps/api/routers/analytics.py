@@ -567,6 +567,20 @@ def analytics_donchian_risk_sim(tf: str = "4h", refresh: bool = False):
     return donchian_risk_sim.start_or_get(tf, refresh=refresh)
 
 
+@router.get("/donchian-coins", dependencies=[Depends(require_owner_action)])
+def analytics_donchian_coins(tf: str = "1d", refresh: bool = False):
+    """(#donchian-coins-2026-12-28) Ревизия монет Дончиана по всей истории ТФ:
+    клетка, которой книга торгует сейчас (по группе и стороне), по каждой монете
+    против случайного входа в том же фолде; категории stable_plus / stable_minus
+    / mixed / few по половинам; проверка вперёд — помогает ли исключение монет,
+    отобранных только по прошлым фолдам (правила A и B), против исключения
+    наугад. Плюс сделки самой книги по монетам. Фоновый расчёт: первый запрос
+    запускает, следующие возвращают статус или итог. Торговлю не меняет."""
+    from services import donchian_coins
+
+    return donchian_coins.start_or_get(tf, refresh=refresh)
+
+
 @router.get("/session-gate", dependencies=[Depends(require_owner_action)])
 def analytics_session_gate():
     """(#session-gate-2026-12-17) Окна входа каскада asia (00–08 UTC) и sun_mon

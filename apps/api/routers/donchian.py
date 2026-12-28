@@ -52,6 +52,14 @@ def donchian_state(tf: str = Query("1d")):
     return _book(tf).snapshot()
 
 
+@router.get("/export", dependencies=[Depends(require_owner_action)])
+def donchian_export(tf: str = Query("1d")):
+    """(#donchian-review-2026-12-28) Всё для разбора книги: вся история сделок
+    (архив donchian_trades; строка книги держит последние 500), позиции
+    целиком, пропуски входов, состояние live. Ничего не меняет."""
+    return _book(tf).export()
+
+
 @router.post("/auto", dependencies=[Depends(require_owner_action)])
 def donchian_auto(enabled: bool = Body(..., embed=True), tf: str = Query("1d")):
     """Вкл/выкл новые входы книги. Открытые позиции ведутся до выхода в любом случае."""

@@ -502,6 +502,42 @@ def _empty_live_state() -> dict:
                         "live": {"realized": 0.0, "funding": 0.0, "closed": 0, "fees": 0.0}}}
 
 
+def _trade_row(rec: dict):
+    from models.donchian_trade import DonchianTrade
+
+    def num(v):
+        try:
+            return float(v) if v is not None else None
+        except (TypeError, ValueError):
+            return None
+
+    return DonchianTrade(tf=str(rec.get("tf") or "1d"), symbol=str(rec.get("symbol") or "?"),
+                         side=str(rec.get("side") or "?"), mode=str(rec.get("mode") or "paper"),
+                         reason=(str(rec["reason"])[:40] if rec.get("reason") is not None else None),
+                         opened_at=(str(rec["opened_at"])[:40] if rec.get("opened_at") else None),
+                         closed_at=str(rec.get("closed_at") or _now_iso())[:40],
+                         r=num(rec.get("r")), pnl_usdt=num(rec.get("pnl_usdt")), record=dict(rec))
+
+
+def archive(tf: str, mode: str | None = None) -> list[dict] | None:
+    """(#donchian-review-2026-12-28) Все закрытые сделки книги из donchian_trades
+    по порядку закрытия. None — архив недоступен (нет БД или таблицы)."""
+    try:
+        from core.db import SessionLocal
+        from models.donchian_trade import DonchianTrade
+
+        db = SessionLocal()
+        try:
+            q = db.query(DonchianTrade).filter(DonchianTrade.tf == tf)
+            if mode:
+                q = q.filter(DonchianTrade.mode == mode)
+            return [{**dict(row.record or {}), "archive_id": row.id} for row in q.order_by(DonchianTrade.id).all()]
+        finally:
+            db.close()
+    except Exception:  # noqa: BLE001
+        return None
+
+
 class DonchianBook:
     """Книга Дончиана на одном таймфрейме: состояние в памяти, источник
     правды — строка БД."""
@@ -621,6 +657,7 @@ class DonchianBook:
                     self.history = list(row.history or [])[-500:]
             finally:
                 db.close()
+            self._backfill_archive()
         except Exception:  # noqa: BLE001 — нет БД: пустое состояние
             pass
 
@@ -903,6 +940,7 @@ class DonchianBook:
         cost_pct = self._cost_pct(symbol)
         funding = float(p.get("funding_usd", 0.0))
         r_model = None
+        fee_in = fee_out = None
         if mode == "live":
             qty = float(p["qty"])
             sign = 1.0 if p["side"] == "long" else -1.0
@@ -948,15 +986,85 @@ class DonchianBook:
                "exit_kind": p.get("exit_kind") or "channel"}
         if p.get("partial"):
             rec["partial"] = p["partial"]
+        # (#donchian-review-2026-12-28) для разбора цен выхода: исходная ширина
+        # стопа (stop в записи — стоп на момент выхода, после подтяжек), бар
+        # сигнала, ATR входа, канал позиции и уровень выхода по каналу
+        for k in ("stop_dist", "signal_bar_ts", "atr", "params", "n", "exit_n", "exit_level", "cost_r",
+                  "extreme", "be_done", "trail_active"):
+            if p.get(k) is not None:
+                rec[k] = p[k]
+        if mode != "paper":
+            rec.update({"qty": p.get("qty"), "ref_entry": p.get("ref_entry"), "model_exit": model_exit,
+                        "sizing_source": p.get("sizing_source"), "equity_at_entry": p.get("equity_at_entry")})
         if mode == "live":
             rec["r_model"] = round(r_model, 4) if r_model is not None else None
             rec["exit_source"] = fill.get("source")
+            rec["fee_in"] = round(float(fee_in), 8) if fee_in is not None else None
+            rec["fee_out"] = round(float(fee_out), 8) if fee_out is not None else None
             if r is not None and r_model is not None:
                 gaps = list(self.live_state.get("gaps") or [])
                 gaps.append(round(r - r_model, 4))
                 self.live_state["gaps"] = gaps[-200:]
         self.history.append(rec)
+        self._archive(rec)
         return rec
+
+    def _archive(self, rec: dict) -> None:
+        """(#donchian-review-2026-12-28) Сделка — строкой в donchian_trades: один
+        раз при закрытии, не переписывается (строка книги держит последние 500).
+        Сбой записи не роняет закрытие — считается в archive_errors."""
+        try:
+            from core.db import SessionLocal
+
+            db = SessionLocal()
+            try:
+                db.add(_trade_row(rec))
+                db.commit()
+            finally:
+                db.close()
+        except Exception:  # noqa: BLE001
+            self.archive_errors = int(getattr(self, "archive_errors", 0)) + 1
+
+    def _backfill_archive(self) -> None:
+        """Пустой архив ТФ — заполнить сохранённой историей книги (один раз)."""
+        if not self.history:
+            return
+        try:
+            from core.db import SessionLocal
+            from models.donchian_trade import DonchianTrade
+
+            db = SessionLocal()
+            try:
+                if db.query(DonchianTrade.id).filter(DonchianTrade.tf == self.tf).first() is None:
+                    db.add_all([_trade_row({**h, "tf": h.get("tf") or self.tf}) for h in self.history])
+                    db.commit()
+            finally:
+                db.close()
+        except Exception:  # noqa: BLE001
+            self.archive_errors = int(getattr(self, "archive_errors", 0)) + 1
+
+    def export(self) -> dict:
+        """(#donchian-review-2026-12-28) Всё для разбора книги: история сделок
+        (архив; если в нём меньше, чем в памяти, — память), позиции целиком,
+        пропуски входов, состояние live, вердикты и настройки подбора."""
+        arch = archive(self.tf)
+        with _LOCK:
+            hist = list(self.history)
+            use_archive = arch is not None and len(arch) >= len(hist)
+            return {
+                "tf": self.tf, "variant": self.variant, "cell_key": self.cell_key, "exit_kind": self.exit_kind,
+                "auto": self.auto, "active": self.tf in active_timeframes(),
+                "equity": {"start": self.equity_start, "realized": self.realized, "funding_paid": self.funding_paid},
+                "positions": {s: dict(p) for s, p in self.positions.items()},
+                "skipped": list(self.skipped), "live_state": dict(self.live_state),
+                "validation": self.validation, "wfo_applied": self.wfo_applied(),
+                "params": {g: {sd: (params_key(self.params_for(g, sd)) if self.params_for(g, sd) else None)
+                               for sd in WFO_SIDES} for g in ("base", "ext")},
+                "history_source": "archive" if use_archive else "memory",
+                "history": arch if use_archive else hist,
+                "history_in_memory": len(hist), "history_in_archive": None if arch is None else len(arch),
+                "archive_errors": int(getattr(self, "archive_errors", 0)),
+            }
 
     def _charge_funding(self, p: dict, fund_per_bar: float) -> None:
         """Funding лонгу за бар — в счёт режима позиции (как в бэктесте)."""

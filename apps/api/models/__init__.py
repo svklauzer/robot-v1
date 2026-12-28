@@ -13,3 +13,4 @@ from models.audit_event import AuditEvent
 
 from models.funding_arbitrage import FundingArbOpportunity, FundingArbPosition
 from models.grid_state import GridState
+from models.donchian_trade import DonchianTrade
