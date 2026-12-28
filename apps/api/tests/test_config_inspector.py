@@ -33,56 +33,47 @@ def test_known_secret_names_are_classified_as_secret():
 
 
 def test_plain_settings_are_not_masked():
-    for name in ("TZ_ADX_MIN", "RISK_PER_TRADE_PCT", "GRID_ENABLED"):
+    for name in ("DONCHIAN_RISK_PCT", "LIVE_MAX_LEVERAGE", "DONCHIAN_SIGNALS_ENABLED"):
         assert ci.is_sensitive(name) is False
 
 
 def test_source_reflects_environment(monkeypatch):
     """Источник определяется наличием ключа в env, а не совпадением значений."""
-    monkeypatch.setenv("TZ_ADX_MIN", "15.0")
+    monkeypatch.setenv("DONCHIAN_STOP_ATR", "3.0")
     payload = ci.effective_config()
-    row = next(r for r in _all_rows(payload) if r["name"] == "TZ_ADX_MIN")
+    row = next(r for r in _all_rows(payload) if r["name"] == "DONCHIAN_STOP_ATR")
     assert row["source"] == "env"
 
-    monkeypatch.delenv("TZ_ADX_MIN", raising=False)
+    monkeypatch.delenv("DONCHIAN_STOP_ATR", raising=False)
     payload = ci.effective_config()
-    row = next(r for r in _all_rows(payload) if r["name"] == "TZ_ADX_MIN")
+    row = next(r for r in _all_rows(payload) if r["name"] == "DONCHIAN_STOP_ATR")
     assert row["source"] == "default"
 
 
 def test_safety_pins_are_never_offered_for_removal():
     """Совпадение с дефолтом не делает выключатель лишним (#pinning-2026-08-21).
 
-    Первая версия метрики предлагала к удалению ENABLE_LIVE_ORDERS, ROBOT_MODE,
-    лимиты убытка и семь ключей, закреплённых тестом блупринта. Удалить их —
-    значит вернуть власть над реальными деньгами дефолту в config.py.
+    Первая версия метрики предлагала к удалению ENABLE_LIVE_ORDERS, ROBOT_MODE и
+    лимиты убытка. Удалить их — значит вернуть власть над реальными деньгами
+    дефолту в config.py.
     """
-    payload = ci.effective_config()
-    removable = set(payload["removable_env_keys"])
-
-    for name in ("ENABLE_LIVE_ORDERS", "ROBOT_MODE", "GRID_KILL_SWITCH_ENABLED",
-                 "MAX_DAILY_LOSS_PCT", "MAX_DRAWDOWN_PCT", "ML_MODE",
-                 "TZ_MODE", "TREND_TRIGGER_MODE", "TP_REACH_MODE"):
-        assert name not in removable, f"{name} — предохранитель, удалять нельзя"
+    for name in ("ENABLE_LIVE_ORDERS", "ROBOT_MODE", "MAX_DAILY_LOSS_PCT",
+                 "DONCHIAN_LIVE_ENABLED", "DONCHIAN_EXECUTION_MODE", "DONCHIAN_SIGNALS_ENABLED",
+                 "DONCHIAN_ENVELOPE_PCT", "LIVE_EXECUTION_MODE"):
+        assert ci.is_pinned_on_purpose(name), f"{name} — предохранитель, удалять нельзя"
 
 
 def test_calibrated_trading_params_stay_pinned():
     """Активно калибруемые пороги — тоже не шум.
 
-    Владелец крутит TZ_ADX_MIN, зону Stoch и стопы движка по данным. Убрать их
-    из блупринта — значит спрятать поведение системы в дефолты кода, где его
-    никто не читает, и потерять защиту от случайной правки дефолта.
+    Каналы, риск и таймфреймы книг меняются решениями владельца по замерам.
+    Убрать их из блупринта — значит спрятать поведение системы в дефолты кода,
+    где его никто не читает, и потерять защиту от случайной правки дефолта.
     """
-    payload = ci.effective_config()
-    removable = set(payload["removable_env_keys"])
-
-    for name in ("TZ_ADX_MIN", "TZ_STOCH_ZONE", "TZ_DISASTER_STOP_PCT",
-                 "TZ_STOP_MIN_DIST_ATR_MULT", "TZ_EXIT_CONDITIONS",
-                 "TREND_MAX_EXTENSION_ATR", "KAMA_SLOW",
-                 "CORR_CLUSTER_PORTFOLIO_MAX_SAME_DIR", "NEWS_ENABLED",
-                 "PROD_GATE_A_MIN_SETUP", "BREAKEVEN_LOCK_ENABLED",
-                 "SYMBOL_PERF_BLOCK_MAX_WINRATE"):
-        assert name not in removable, f"{name} — параметр поведения, закрепляем"
+    for name in ("DONCHIAN_ENTRY_N", "DONCHIAN_EXIT_N", "DONCHIAN_STOP_ATR",
+                 "DONCHIAN_RISK_BY_TF", "DONCHIAN_TIMEFRAMES", "DONCHIAN_WFO_APPLY",
+                 "DONCHIAN_LIVE_TIMEFRAMES", "ACTIVE_EXCHANGE", "OKX_SYMBOLS"):
+        assert ci.is_pinned_on_purpose(name), f"{name} — параметр поведения, закрепляем"
 
 
 def test_removable_and_protected_partition_pinned():

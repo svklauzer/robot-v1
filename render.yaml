@@ -22,7 +22,7 @@ services:
     # Alembic миграции запускаются до каждого деплоя.
     preDeployCommand: sh migrate.sh
 
-    # Persistent disk — хранит trade_outcomes.jsonl между деплоями
+    # Persistent disk — журнал egress-монитора (EGRESS_MONITOR_PATH) между деплоями
     disk:
       name: ml-storage
       mountPath: /app/storage/ml
@@ -36,12 +36,6 @@ services:
       # Прод-домен дашборда для CORS
       - key: CORS_ORIGINS
         value: https://robot-web-ap8n.onrender.com
-      - key: TRADE_OUTCOMES_PATH
-        value: /app/storage/ml/trade_outcomes.jsonl
-      - key: GRID_STATE_PATH
-        value: /app/storage/ml/grid_state.json
-      - key: NEWS_ENABLED
-        value: "true"
 
       # ── Secrets (заполнить в Render Dashboard → Environment) ──────────────
       - key: JWT_SECRET
@@ -57,13 +51,6 @@ services:
       - key: DATABASE_URL
         fromDatabase:
           name: robot-db
-          property: connectionString
-
-      # ── Redis ──────────────────────────────────────────────────────────────
-      - key: REDIS_URL
-        fromService:
-          name: robot-redis
-          type: keyvalue
           property: connectionString
 
       # ── Telegram ──────────────────────────────────────────────────────────
@@ -102,16 +89,8 @@ services:
 
       # ── OKX ───────────────────────────────────────────────────────────────
       # Ключи и ACTIVE_EXCHANGE живут в дашборде и блюпринтом не управляются.
-      # Тип рынка — управляется, потому что от него зависит ФОРМА сетки:
-      # `_spot_market()` читает именно его, и на споте лестница остаётся
-      # лонговой (продать можно только купленное), а на деривативе строится в
-      # обе стороны. До 07.09 значения не было ни здесь, ни в дашборде, то есть
-      # решение принимал питоновский дефолт и не было видно нигде.
-      #
-      # Направленный движок от него НЕ зависит: он уводит сделки на дериватив
-      # явным routing'ом (`ETH/USDT:USDT`, `long_on_derivative_by_config`).
-      # Менять на swap — только вместе с проверкой, что двусторонняя корзина
-      # действительно исполнима, иначе половина линий окажется мёртвой.
+      # Тип рынка клиента OKX по умолчанию; Дончиан торгует свопами явно
+      # (BTC/USDT:USDT), от этого значения он не зависит.
       - key: OKX_MARKET_TYPE
         value: spot
 
@@ -122,435 +101,20 @@ services:
         value: paper_trade
       - key: ENABLE_LIVE_ORDERS
         value: "false"
-      # (#live-preflight-2026-09-16) Четвёртый рубильник live. Без "live" при
-      # ENABLE_LIVE_ORDERS=true гейты live включатся, а ордера останутся dry_run.
-      # Полный список и проверка счёта: GET /live/preflight (страница Health).
+      # (#live-preflight-2026-09-16) Глобальный режим исполнителя (ордера без
+      # явного режима). К Дончиану не относится: режим ордера он передаёт явно,
+      # его рубильники — DONCHIAN_EXECUTION_MODE и DONCHIAN_LIVE_ENABLED ниже.
       - key: LIVE_EXECUTION_MODE
         value: dry_run
 
       # ── Рынок исполнения ──────────────────────────────────────────────────
       - key: ENABLE_FUTURES_EXECUTION
         value: "true"
-      - key: OB_MARKET_TYPE
-        value: "swap"
       # (#market-data-swap-2026-10-25) Свечи и тикер — со СВОПА, как исполнение и
       # стакан: BTC/USDT в ccxt это спот. Откат — значение "spot", без деплоя кода.
       - key: MARKET_DATA_TYPE
         value: "swap"
-      - key: ENABLE_SMART_LEVERAGE
-        value: "false"
-      # (#grade-axis-2026-09-04) Предохранитель сайзинга по грейду. Ось измерена
-      # антипредсказательной: confidence предсказывает СТОП (AUC 0.66
-      # [0.549; 0.772] на 97 сделках), грейд A значимо убыточен (−0.4257R), B у
-      # нуля. Обе оси сайзинга дают A больше, чем B, поэтому включение любой из
-      # них — ставка на проигрышное ведро. Пока false, включение роняет
-      # production_blockers(). Переводится в true после ПЕРЕЗАМЕРА, не раньше.
-      - key: GRADE_AXIS_VALIDATED
-        value: "false"
-      # (#confidence-ratchet-2026-09-04) true — уверенность = среднее двух ног
-      # (рынок и чек-лист). false — прежний храповик max(base, setup×K), который
-      # умел только повышать: расхождение ног поднимало уверенность, и ведро A
-      # наполнялось сетапами, где рынок и чек-лист спорили. Правка меняет
-      # ВЫБОРКУ входов и на старых данных не проверяется — переключатель здесь,
-      # чтобы вернуть прежнее поведение без деплоя, если поток входов схлопнется.
-      - key: CONFIDENCE_SYMMETRIC_BLEND
-        value: "true"
 
-      # (#entry-impulse-2026-09-04) Защёлка импульса входа. Кандидат — СОСТОЯНИЕ
-      # (4h+1h, держится сутками), условия ТЗ — СОБЫТИЯ (разворот ADX, кросс
-      # Stoch, один бар). Требуются одновременно, а происходят последовательно:
-      # 68 отказов из 71 по adx_not_rising, медиана adx_delta −0.589.
-      # shadow — считается и пишется, вход не меняется. enforce — живая защёлка
-      # снимает ТОЛЬКО adx_not_rising и только когда он единственный блокер.
-      # Переводить в enforce после замера live_and_sole_blocker в
-      # /analytics/entry-gate-census, не раньше.
-      # 05.09 вооружена: 46 блокировок из 67 имели живой импульс по ADX, у 13 из
-      # них adx_rising был единственным блокером. Обратно в shadow — только
-      # после замера когорты `adx_rising_latched` в stop-forensics.
-      - key: ENTRY_IMPULSE_LATCH_MODE
-        value: "enforce"
-      - key: ENTRY_IMPULSE_TF
-        value: "15m"
-      - key: ENTRY_IMPULSE_WINDOW_SEC
-        value: "1800"
-      # (#impulse-noise-2026-09-08) БЫЛО "0": ростом считалось любое +ε, и
-      # телеметрия 07.09 показала импульсы на дельтах +0.02…+0.07 при ADX ~11.
-      # 0.5 — то же число, которым анти-чоп отвечает на тот же вопрос.
-      - key: ENTRY_IMPULSE_ADX_RISE_MIN
-        value: "0.5"
-
-      # (#scan-flap-2026-09-05) Сколько проход обязан молчать, прежде чем это
-      # попадёт в ленту. Один тик без одобренных — норма: символ проходит отбор
-      # сетапа и тут же блокируется своим гейтом, который пишет своё событие.
-      # Без задержки лента набирала пару «замолчал → возобновил» каждые две
-      # минуты — 19 системных записей за два часа, ни одна не отвечала на
-      # вопрос «стоим мы или рынок ничего не даёт».
-      - key: SCAN_SILENCE_MIN_SEC
-        value: "300"
-
-      # ── ДВИЖКИ (ВСЕ ВКЛЮЧЕНЫ) ─────────────────────────────────────────────
-      - key: ENABLE_ORDERBOOK_ENGINE
-        value: "true"
-      # Полная книга OKX в тени, пока рабочий фид на HTX (#okx-depth-2026-09-12):
-      # решения по ней не принимаются, /orderbook/compare сравнивает метрики
-      # всех потребителей глубины перед переключением фида.
-      - key: OB_OKX_SHADOW_ENABLED
-        value: "true"
-      - key: ENABLE_CRT_STRATEGY
-        value: "true"       # ВКЛЮЧЕН
-      - key: ENABLE_RANGE_STRATEGY
-        value: "true"       # ВКЛЮЧЕН
-      - key: ENABLE_SCALP_STRATEGY
-        value: "true"       # ВКЛЮЧЕН
-      - key: CORR_CLUSTER_ENABLED
-        value: "true"
-      - key: CORR_CLUSTER_PER_ENGINE
-        value: "true"
-      - key: CORR_CLUSTER_PORTFOLIO_MAX_SAME_DIR
-        value: "2"
-      - key: REENTRY_COOLDOWN_PER_ENGINE
-        value: "true"
-      
-      # ML Mode
-      # Активируем искусственный интеллект на управление деньгами
-      - key: ML_MODE
-        value: "shadow"
-      # Повышаем планку допуска. Всё, что ниже 0.50 по скору модели — жесткий блок 
-      # 24.11: в shadow порог НЕ блокирует — только рекомендация в логе.
-      # Гейт оживает в advisory/full_auto, и только после live_auc>=0.55.
-      - key: ML_MIN_SCORE_TO_TRADE
-        value: "0.50"
-
-      # ── ML v6 (#ml-audit-2026-11-24) ──────────────────────────────────────
-      # live_auc 0.4564 / live_auc_vs_train_label 0.4976 при val_auc 0.8484 —
-      # офлайн-метрика не переносилась в бой. Метка экономическая, обучение на
-      # векторе входа, дрейф реализован, полномочия только по live-метрике.
-      - key: ML_LABEL_KIND
-        value: "net_r"
-      # 0.5R вместо 1.0: при 1.0 positives=66 на 20 фич (EPV 3.3) — модель
-      # переобучена по построению. 0.5R включает модальных lock-победителей
-      # (0.65–0.75R) и поднимает EPV до читаемого. 0.5 > 0.25 (02.12.2026)
-      # (#ml-label-verdict-reachability-2026-12-02) 0.5R в пост-фиксной эре
-      # даёт 5.2% позитивов (7/135): до 30 positives нужно 578 сделок ≈ 58 дней,
-      # а окно 65 дней сдвигается быстрее. При 0.25R доля ~30% → вердикт за ~10
-      # дней. Порог выбираем по достижимости измерения, не по вкусу.
-      - key: ML_LABEL_NET_R_MIN
-        value: "0.25"
-      - key: ML_TRAIN_ON_LOGGED_FEATURES
-        value: "true"
-      - key: ML_ENTRY_PRICE_BASIS
-        value: "zone_mid"
-      - key: ML_DRIFT_ENABLED
-        value: "true"
-      - key: ML_DRIFT_PSI_MAX
-        value: "0.25"
-      - key: ML_POSITIVE_SHIFT_Z_WARN
-        value: "2.0"
-      - key: ML_PROMOTION_MIN_LIVE_AUC
-        value: "0.55"
-      - key: ML_PROMOTION_MIN_ECON_DIFF
-        value: "0.0"
-
-      # В shadow ML не трогает размер: ось ужимала score<0.45 до 0.5, а это
-      # ведро с лучшим winrate. Тень обязана быть тенью. Возврат в true —
-      # только вместе с advisory/full_auto после live-гейта.
-      - key: ML_SIZE_ALLOC_ENABLED
-        value: "false"
-      # Окно обучения: 45 дней не набирают ML_MIN_TRAIN_SAMPLES после фильтров.
-      # Компромисс осознан; смешение эпох exit гасится too_old + net_r.
-      - key: ML_TRAIN_WINDOW_DAYS
-        value: "65"
-        
-      - key: REGIME_EXP_SIZING_ENABLED
-        value: "false"
-      - key: DYNAMIC_MARGIN_FAIR_SHARE
-        value: "false"
-      - key: DYNAMIC_MARGIN_B_CAP_PCT_OF_FREE
-        value: "1.0"
-
-      # ── KAMA ──────────────────────────────────────────────────────────────
-      - key: KAMA_ER_PERIOD
-        value: "10"
-      - key: KAMA_FAST
-        value: "2"
-      - key: KAMA_SLOW
-        value: "30"
-
-      # ── TREND ENGINE (Настройка на забор движения + защита от шума) ───────
-      # 1. Запрещаем входы по тренду, если цена улетела далеко от опоры (KAMA/EMA)
-      - key: TREND_TRIGGER_MODE
-        value: "enforce"
-      # (#trend-longs-off-2026-12-10) решение владельца 10.12: лонги трендового
-      # движка выключены — 1430 сделок: −0.221R, ДИ [−0.315; −0.125], обе
-      # половины и все 7 месяцев в минусе, до издержек тоже
-      - key: TREND_LONG_ENABLED
-        value: "false"
-      - key: TREND_MAX_EXTENSION_ATR
-        value: "1.8"
-      - key: TZ_ADX_MIN
-        value: "18.0"
-      - key: TZ_STOCH_ZONE
-        value: "35.0"
-      - key: TZ_MODE
-        value: "shadow"
-      # (#tz-enforce-adx-rising-2026-09-03) Добавлено adx_rising — беспороговое
-      # семейство «ADX растёт» (отдельно от некалиброванного порога TZ_ADX_MIN,
-      # который остаётся в тени). Вход в УЖЕ ЗАТУХАЮЩИЙ тренд был источником
-      # всех крупных стопов 01–03.09: 11 сделок с провалом этого условия дали
-      # −9.74 USDT, 4 без провала — +8.90.
-      - key: TZ_ENFORCE_CONDITIONS
-        value: kama,di,obv,adx,adx_rising
-      - key: TZ_ENFORCE_MIN_SAMPLE
-        value: "0"
-
-      # ── ANTI-CHOP: вход в молодой тренд (#anti-chop-young-trend-2026-09-03) ─
-      # Веер EMA20↔EMA200 лагает после V-разворота и закрывает вход на весь
-      # первый отрезок движения. Альтернативный путь пускает узкий веер, если
-      # ADX выше минимума И растёт, а DI разведены по стороне сделки.
-      # Выключается одним флагом без правки кода.
-      - key: ANTI_CHOP_YOUNG_TREND_ENABLED
-        value: "true"
-      - key: ANTI_CHOP_YOUNG_ADX_MIN
-        value: "16.0"
-      - key: ANTI_CHOP_YOUNG_ADX_RISE_MIN
-        value: "0.3"
-      - key: ANTI_CHOP_YOUNG_DI_SPREAD_MIN
-        value: "10.0"
-
-      # ── Видимость и управление простоем цикла ─────────────────────────────
-      # (#loop-skip-visibility-2026-09-04) Причина, по которой цикл не торгует,
-      # теперь пишется в ленту решений, а не только в лог Render. Пульс задаёт,
-      # как часто повторять её, пока причина держится: тик раз в ~66 с, и
-      # запись каждый тик дала бы за 5.5-часовой простой ~320 одинаковых
-      # событий в таблице, где их уже 58 тысяч.
-      - key: LOOP_SKIP_HEARTBEAT_SEC
-        value: "900"
-      # (#switch-guard-blind-2026-09-04) Выключатель гейта переключения биржи.
-      # В paper он и так самоустраняется, но у предохранителя, способного
-      # остановить всю торговлю, выключатель обязан быть явным.
-      - key: EXCHANGE_SWITCH_GUARD_ENABLED
-        value: "true"
-      - key: TZ_EXIT_CONDITIONS
-        value: kama,adx
-      - key: TZ_TREND_EXIT_ONLY
-        value: "true"
-      
-      # Стопы и выходы (Увеличены буферы чтобы не выбивало шумом)
-      - key: TZ_STOP_MIN_DIST_PCT
-        value: "0.4"
-      - key: TZ_DISASTER_STOP_PCT
-        value: "5.0"
-      - key: TZ_USE_DYNAMIC_ATR_STOPS
-        value: "true"
-      - key: TZ_STOP_MIN_DIST_ATR_MULT
-        value: "3"
-      - key: TZ_EXIT_KAMA_BUFFER_ATR_MULT
-        value: "1.2"       # Буфер выхода
-      - key: TZ_STOP_LOSS_ATR_MULT
-        value: "4.0"
-      - key: TZ_EXIT_ADX_FADE
-        value: "6.0"       
-      - key: TZ_HARD_STOP_LOSS_PCT
-        value: "3"
-
-      - key: TZ_EXIT_ADX_PEAK_MIN
-        value: "28.0"
-      # ── РАЗВОРОТ РЫНКА (#reversal-2026-11-24) ─────────────────────────────
-      # Система тормозила на разворотах: неделю рынок падал (19–20.11 шорты
-      # +42.52 и +46.37), затем притормозил и зародился аптренд — а мы продолжали
-      # продавать (21.11 −5.48, 22.11 −17.21, все stop_loss с MFE 0.01–0.31%).
-      # Причина не в движках, а в четырёх фильтрах: DI без величины, ADX-порог
-      # не вооружён, momentum-гейт стоял наоборот, обход молодого тренда тугой.
-
-      # Величина DI, а не только знак. Ноябрь: DI<15 −0.31/tr (80 сделок)
-      # против DI>=15 +0.39/tr (113). Требует патча tz_entry_shadow: код
-      # "di_weak" → семейство "di" (уже вооружено в TZ_ENFORCE_CONDITIONS).
-      - key: TZ_DI_SPREAD_MIN
-        value: "15"
-      # Цена ещё против тренда (extension<0) = откат не завершён, «ловля ножа».
-      # Ноябрь: ext<0 −1.01/tr (24 сделки). Требует патча trend_trigger.
-      # Флаг отдельный: 0.0 — рабочее значение порога, а не «выключено».
-      - key: TREND_MIN_EXTENSION_ENABLED
-        value: "true"
-      - key: TREND_MIN_EXTENSION_ATR
-        value: "0.0"
-      # Гейт импульса ловит КОНТР-сторону: шорт при bullish 15m = продажа в
-      # молодой аптренд (−0.54/tr). Продолжение (down+bearish, +0.44R) не режем.
-      - key: MOMENTUM_GATE_BLOCK_OPPOSED
-        value: "true"
-      - key: MOMENTUM_GATE_BLOCK_ALIGNED
-        value: "false"
-      # Больше эскалаций watch→reversal: единственный режим с +ожиданием
-      # (E_R +0.169), аналитика: gate_blocks_but_regime_is_profitable.
-      - key: RADAR_WATCH_MIN_TOTAL_SCORE
-        value: "45"
-      
-      # ── TP2 как ЭТАП, а не потолок (#progressive-tp2-2026-09-03) ──────────
-      # Раньше достижение TP2 закрывало позицию целиком по цене ровно tp2:
-      # правый хвост срезался конструктивно, а гейт входа tp2_reached_too_rarely
-      # питался статистикой, которую этот же выход и цензурировал («TP2
-      # превышен» ненаблюдаемо, если TP2 — выход). Теперь на TP2 фиксируется
-      # доля остатка, хвост едет под трейлом с храповиком стопа.
-      # Выключается одним флагом: TP2_PROGRESSIVE_ENABLED=false вернёт потолок.
-      - key: TP2_PROGRESSIVE_ENABLED
-        value: "true"
-      - key: TP2_PARTIAL_CLOSE_SHARE
-        value: "0.5"       # доля ОСТАТКА (после TP1 остаётся ~половина)
-      - key: TP2_TRAIL_LEG_SHARE
-        value: "0.5"       # ширина трейла = половина отрезка TP1→TP2
-      - key: TP2_TRAIL_MIN_BUFFER_PCT
-        value: "0.20"      # пол ширины трейла, % цены
-      - key: TP2_TRAIL_GIVEBACK_SHARE
-        value: "0.40"      # отдал 40% прироста СВЕРХ TP2 → фиксируем хвост
-
-      # ── Защита прибыли в зоне TP1→TP2 (#post-tp1-dead-zone-2026-09-03) ────
-      # Три существующие ветки требуют MFE ≥ 2–3% или стоп ≥ 3% при медианном
-      # MFE наших режимов 0.52–1.19% — не могли взвестись ни разу, и после TP1
-      # сделка имела ровно два исхода: TP2 или сползание на безубыток.
-      # Выключен 11.09 вместе с включением POST_TP1_LOCK_FRAC: на 103 сделках
-      # −1.1 п.п. против факта (режет бегунов к TP2 на обычном откате).
-      - key: POST_TP1_TRAIL_ENABLED
-        value: "true"
-      - key: POST_TP1_TRAIL_MIN_MFE_PCT
-        value: "0.60"
-      - key: POST_TP1_TRAIL_GIVEBACK_SHARE
-        value: "0.40"
-      # Стоп остатка после TP1 на доле дистанции TP1 (#post-tp1-lock-2026-09-11):
-      # 0 — безубыток, как было; 1 — сам TP1. Замер 11.09 по 103 сделкам,
-      # оптимистично / пессимистично: 0.75 → +5.4 / +2.6, 0.9 → +6.4 / +6.2,
-      # 1.0 → +10.5 / +9.3 п.п. против факта. Выбран уровень с лучшей
-      # пессимистичной оценкой — по согласованному с владельцем правилу.
-      - key: POST_TP1_LOCK_FRAC
-        value: "1.0"
-      # (#one-key-one-meaning-2026-12-04) свои ключи ступеней после TP1 вместо
-      # множителей порогов до TP1 (ATR_TRAIL_START_MULT, ATR_FAILED_SETUP_SOFT_MULT)
-      - key: POST_TP1_ATR_TRAIL_ARM_MULT
-        value: "1.5"
-      - key: POST_TP1_ATR_TRAIL_BUFFER_MULT
-        value: "2.2"
-      - key: POST_TP1_ELASTIC_STOP_ATR_MULT
-        value: "1.2"
-      # Фиксация половины на TP1 выключена 12.09 (#tp1-partial-off-2026-09-12):
-      # при стопе остатка на самом TP1 она ничего не защищает, а бегуна режет
-      # вдвое. Стенд на свечах: +12..24 п.п. на 485 сделках. Гейт смешанной
-      # награды при входе от неё отвязан (MIN_NET_RR_BLENDED_TP1_SHARE).
-      - key: TP1_PARTIAL_ENABLED
-        value: "false"
-
-      # Breakeven Lock (Фиксация прибыли)
-      # Для микро-скальпа до TP1 замок BE вреден, так как зазор внутри шума
-      - key: BREAKEVEN_LOCK_ENABLED
-        value: "true"
-      # Взводим замок фиксации только когда прошли 0.70% движения
-      - key: BREAKEVEN_LOCK_ARM_PCT
-        value: "0.95"
-      # Ставим пол фиксации на 0.25%, чтобы гарантированно защитить прибыль с учетом комиссий
-      - key: BREAKEVEN_LOCK_FLOOR_PCT
-        value: "0.65"
-      - key: BREAKEVEN_LOCK_HARD_FLOOR_PCT
-        value: "-0.10"
-      - key: BREAKEVEN_LOCK_COST_BUFFER_PCT
-        value: "0.07"
-      - key: FAILED_SETUP_EXIT_TREND_ENABLED
-        value: "false"
-
-      # Достижимость цели
-      # (#tp-reach-censoring-2026-09-04) Вторая оценка достижимости — без наших
-      # собственных ранних выходов. Сделка, закрытая защитным выходом ниже цели,
-      # доказывает не недостижимость цели, а то, что мы вышли. Считая её
-      # промахом, гейт входа учился на решениях контура выхода: 04.09 это дало
-      # ETH `0% < 27%` и полный замок. Ужесточить гейт эта оценка не может —
-      # путь к ней ведёт только из отказа сырой.
-      - key: TP_REACH_CENSOR_ADJUST_ENABLED
-        value: "false"
-      - key: TP_REACH_MIN_UNCENSORED_SAMPLE
-        value: "12"
-      # (#tp-reach-shadow-2026-09-06) Отпущен в shadow. Гейт судит по достижению
-      # TP2, а сделка платится через TP1 и трейл: замер 04.09 дал +0.98R у
-      # дошедшей до TP1 против −0.83R у недошедшей. Он держал 500+ блокировок в
-      # сутки при нуле сделок, и проверить его правоту можно только на исходах
-      # тех сделок, которые он останавливал. Вердикт продолжает писаться в план
-      # (`tp_reach.would_block`) — сравнение делается по нему.
-      #
-      # Возврат в enforce — после разреза stop-forensics по would_block.
-      # 2. Активируем жесткий фильтр достижимости целей. 
-      # Если историческая статистика показывает, что цель по символу сбывается реже, 
-      # чем требует математика RR — такой вход блокируется до старта.
-      # (#market-path-2026-12-04) Решение — по ходу цены после похожих входов
-      # (свечи до касания исходного стопа), а не по MFE наших сделок: блок,
-      # когда ожидание лестницы плана отрицательно с уверенностью 95%.
-      # Траекторий меньше TP_REACH_MIN_SAMPLE — вход пропускается.
-      - key: TP_REACH_MODE
-        value: "shadow"
-      - key: TP_REACH_PATH_ENABLED
-        value: "true"
-      - key: TP_REACH_PATH_HORIZON_HOURS
-        value: "48"
-      - key: TP_REACH_PATH_BACKFILL_PER_TICK
-        value: "3"
-      # TP2 тренда — не дальше уровня, который рынок даёт (только подтягивает)
-      - key: TP2_MARKET_CAP_MODE
-        value: "enforce"
-      - key: TP2_MARKET_CAP_ENGINES
-        value: "trend"
-      # Вход при импульсе 15m по тренду (#momentum-late-2026-09-12): в тени
-      # вердикт пишется в план сделки, enforce — такой вход не открывается.
-      # 3. Включаем блокировку входов, если импульс 15м уже перегрет
-      - key: MOMENTUM_GATE_MODE
-        value: "shadow"
-      # (#session-gate-2026-12-17) Окна входа каскада asia (00–08 UTC) и sun_mon
-      # (вс и пн UTC) в тени: вердикт в план, вход не трогается. enforce — по
-      # вердикту /analytics/session-gate (сделки с 18.12, правило задано заранее).
-      - key: SESSION_GATE_MODE
-        value: "shadow"
-      - key: SESSION_GATE_PARTS
-        value: "asia,sun_mon"
-      - key: TP_REACH_EV_MARGIN
-        value: "1.0" # Снижаем требования к частоте до минимума, отключая гейт 05/10/2026
-      - key: TP_REACH_MIN_SAMPLE
-        value: "30"
-      - key: ALLOW_WEAK_VOLUME_TREND_ENTRIES
-        value: "false"
-      - key: LEARNING_TREND_CONTINUATION_MIN_VOLUME_CONFIRMATION
-        value: "8.0"
-
-      # ── CRT ENGINE (Агрессивная настройка на частый вход) ──────────────────
-      # Максимально снижаем требования к качеству сетапа и фильтрам для высокой частоты сделок.
-      - key: CRT_MIN_RR_TP1          
-        value: "0.30"   # Еще сильнее снижен RR для мгновенной фиксации первой цели
-      - key: CRT_MIN_SETUP_SCORE     
-        value: "72.0"   # Робот перестанет брать зашумленные сетапы со score 35-55
-      - key: CRT_REQUIRE_CISD        
-        value: "true"  # Dключено жесткое подтверждение
-      # (#crt-counter-trend-2026-12-10) решение владельца 10.12: CRT торгует и
-      # против тренда старшего ТФ (вместе с выравниванием по моментуму) —
-      # против тренда +0.03 / +0.05R, по тренду −0.30 / −0.28R (n=143); на
-      # бумаге собирает данные, которых в выборке нет
-      - key: CRT_REQUIRE_TREND_ALIGN
-        value: "false"
-      # (#crt-mid-target-2026-12-04) TP1 на середине 4h-диапазона, TP2 — край
-      - key: CRT_TARGETS_MODE
-        value: "range"
-      # (#crt-own-exit-2026-12-04) трендовые приборы выхода — только тренд и
-      # reversal; CRT на общей лестнице с аварийным стопом
-      - key: TZ_EXIT_ENGINES
-        value: "trend,reversal"
-      # (#target-geometry-2026-12-04) первая структурная цель не ближе стопа:
-      # тренд — TP1, CRT — край диапазона. off | shadow | enforce
-      - key: TARGET_GEOMETRY_GATE_MODE
-        value: "enforce"
-      - key: TARGET_GEOMETRY_GATE_ENGINES
-        value: "trend,crt"
-      - key: TARGET_GEOMETRY_MIN_R
-        value: "1.0"
-      # (#stop-floor-final-2026-12-10) пол LEVELS_MIN_STOP_PCT на финальный стоп тренда
-      # (после сдвига входа и cap). Сначала тень: в плане stop_floor.would_apply.
-      - key: TARGET_GEOMETRY_STOP_FLOOR_MODE
-        value: "shadow"
-      # (#stop-cap-2026-12-05) стоп тренда не шире TP1 вместо отказа;
-      # включать после /analytics/stop-width-market (обе половины в плюс)
-      - key: TREND_STOP_CAP_MODE
-        value: "off"
       # (#donchian-engine-2026-12-07) Дончиан 20/10 — книги по таймфреймам.
       # Обе стороны — решение владельца 07.12. Риск 2 → 1 % (решение 10.12:
       # live = 1 %, бумага тем же числом; бэктест 1 %: ~58 %/год, просадка −53 %).
@@ -596,10 +160,8 @@ services:
       # сделки книг из DONCHIAN_LIVE_TIMEFRAMES: вход, выход, перенос стопа.
       - key: DONCHIAN_SIGNALS_ENABLED
         value: "true"
-      # доля капитала робота на бирже. (#money-envelopes-2026-12-28) В 100% входят
-      # только контуры с реальными деньгами; пока направленные, арбитраж и сетка
-      # на бумаге, Дончиану можно 100%. Включить live направленным при 100% здесь
-      # нельзя: их входы будут отклоняться до ордера (видно в /live/preflight).
+      # доля капитала робота на бирже. (#bury-cascade-2026-12-28) Других
+      # контуров с деньгами нет — Дончиану весь капитал робота.
       - key: DONCHIAN_ENVELOPE_PCT
         value: "100"
       - key: DONCHIAN_MARGIN_MODE
@@ -612,111 +174,6 @@ services:
         value: "10"
       - key: DONCHIAN_STOP_ATR
         value: "2.0"
-      # (#late-entry-full-size-2026-12-04) поздний вход по RSI — полный размер
-      - key: RSI_LATE_ENTRY_RISK_MULTIPLIER
-        value: "1.0"
-      - key: CRT_STOP_BUFFER_PCT     
-        value: "0.05"   # Плотный стоп для увеличения объема позиции
-      - key: CRT_TP2_RR              
-        value: "2.5"    # Увеличен потенциал второй цели (выжимаем максимум из движения)
-
-      # ── SCALP ENGINE (Максимально агрессивный скальпинг) ────────────────
-      # Настройка на сбор быстрых и частых микродвижений.
-      - key: SCALP_MIN_NET_RR_TP2    
-        value: "1.10"   # Вход даже при минимальном математическом ожидании
-      # 1. Возвращаем нормальную геометрию скальпа (цель 0.6%, а не 0.25%)
-      - key: SCALP_TARGET_PCT
-        value: "0.30" # Снизить до 0.3%, чтобы бот целился в реальную медиану волатильности
-      - key: SCALP_MIN_NET_PNL_TP1_USDT
-        value: "0.10" # Убрать завышенные требования к долларовой прибыли на микро-сделках
-      - key: SCALP_MIN_NET_PNL_TP2_USDT
-        value: "0.30"    
-      - key: SCALP_TP2_MULT
-        value: "2.0"  # TP2 выставить дальше, чтобы вытягивать математику за счет раннеров
-      - key: SCALP_MIN_SETUP_SCORE   
-        value: "65.0"   # Робот перестанет брать зашумленные сетапы со score 35-40
-      # 2. Повышаем пол безубытка, чтобы не крыть сделки в микро-минус из-за шума
-      - key: SCALP_BREAKEVEN_ARM_PCT
-        value: "0.30" # Взводить BE-замок при достижении 0.3% прибыли
-      - key: SCALP_BREAKEVEN_GIVEBACK_SHARE
-        value: "0.40" # Отдавать не более 40% от пика MFE (фиксировать чистый профит)
-      # 24.11: значение применяется ТОЛЬКО при SCALP_TIME_STOP_ENABLED=true.
-      - key: SCALP_TIME_STOP_MIN     
-        value: "45.0"   # Жесткий тайм-стоп: если не пошло за 45 минут.
-
-      # ── ГЕОМЕТРИЯ SCALP/RANGE (движки НЕ отключаем) ───────────────────────
-      # scalp: avg_mfe 0.2984% при цели 0.4% → tp1reach 11%. Цель 0.30% и
-      # буфер стопа 0.5 ATR сближают стоп с целью (был 0.43% при MFE 0.20%).
-      - key: SCALP_STOP_BUFFER_ATR
-        value: "0.5"
-      # Тайм-стоп объявлен ЯВНО: ключ был только в config (False), а
-      # SCALP_TIME_STOP_MIN=45 ниже без него — мёртвая настройка. Включаем
-      # только после замера: 43 закрытия по нему дали −19.79 (−0.46/tr).
-      - key: SCALP_TIME_STOP_ENABLED
-        value: "false"
-
-
-      # ── RANGE ENGINE (Переведен из консервативного в агрессивный) ───────
-      # 3. Запрещаем RANGE-стратегии собирать 0.2% движения. Минимум 0.8%, иначе комиссии сожрут всё
-      - key: RANGE_MIN_TP1_NET_PCT
-        value: "0.80"
-      - key: RANGE_MIN_SETUP_SCORE   
-        value: "68.0"   # Робот перестанет брать зашумленные сетапы со score 35-55
-      - key: RANGE_ENTRY_RSI_MIN     
-        value: "20.0"   # Расширен диапазон RSI (вход при глубоком перепроданности)
-      - key: RANGE_ENTRY_RSI_MAX     
-        value: "65.0"   # Расширен диапазон RSI (вход ближе к верхней границе)
-      - key: RANGE_STOP_ATR_MULT     
-        value: "0.6"    # Короткий стоп по ATR (быстрый выход при пробое ренджа)
-
-      # range: стоп 2.39% при MFE 0.62% и tp1reach 0%. Короткий стоп + узкий
-      # коридор + вход ближе к краю делают движок экономически валидным.
-      - key: RANGE_MIN_WIDTH_PCT
-        value: "1.8"
-      - key: RANGE_SUPPORT_ZONE
-        value: "0.20"
-
-
-      # 4. Повышаем порог минимального профита, чтобы гейт отсекал центовый мусор
-      - key: MIN_NET_PNL_TP1_USDT
-        value: "0.50"
-      - key: MIN_NET_PNL_TP2_USDT
-        value: "2.50"
-
-      # (#flow-confirm-geometry-2026-11-28) False ЗАКРЕПЛЁН, не унаследован.
-      # Июльский замер (#flow-confirm-decision-2026-07-25) мерил arm 0.35 /
-      # floor 0.10 / hard −0.05: отдача под True была 0.40 п.п., цена +0.07 USDT
-      # на 16 сделках — шум. Сейчас arm 1.20 / floor 0.70 / hard −0.10: под True
-      # замок ждёт −0.10 вместо фиксации +0.70, отдача от MFE 1.20 = 1.30 п.п.,
-      # разница 0.80 п.п. нетто на сделку. Premissa «полоса 0.35–0.53 без
-      # альтернатив» тоже устарела: band взводится с 0.40 и держит [0.40; 0.80).
-      - key: EXIT_REQUIRE_FLOW_CONFIRM
-        value: "false"
-
-      # ── GRID ENGINE (Защита от слива) ─────────────────────────────────────
-      # Сетка выключена для направленного live-ramp: усреднение в тренде —
-      # отдельный потребитель капитала с иным профилем риска. Возвращать её
-      # можно только после отдельного walk-forward и сверки общей маржи.
-      - key: GRID_ENABLED
-        value: "false"
-      - key: GRID_SYMBOLS
-        value: BTC/USDT,ETH/USDT
-      - key: GRID_KILL_SWITCH_ENABLED
-        value: "true"
-      - key: GRID_REGIME_EMA_BAND_PCT
-        value: "0.70"      # Строгий фильтр флэта (уже 0.8 было)
-      - key: GRID_TP_PCT
-        value: "0.4"       # Быстрый фикс профита (0.4%)
-      - key: GRID_SL_ATR_MULT
-        value: "2.0"       # Стоп по волатильности
-      - key: GRID_MAX_SAFETY_ORDERS
-        value: "2"         # МАКСИМУМ 2 усреднения (было 3)
-      - key: GRID_MAX_USED_MARGIN_PCT
-        value: "5.0"       # ЛИМИТ МАРЖИ 5% (было 10% - риск!)
-      - key: GRID_BREAKOUT_ATR_DIST
-        value: "2.0"       # Не открывать если пробой > 2 ATR
-      - key: GRID_RANGE_ATR_DIST
-        value: "1.2"       # Шаг сетки
 
       # ── Продукт / подписки ────────────────────────────────────────────────
       - key: VIP_STARS_PRICE_30
@@ -743,10 +200,6 @@ services:
       # ── Risk management ───────────────────────────────────────────────────
       - key: RISK_EQUITY_USDT
         value: "300"
-      # Limited-live стартует с 0.25% капитала на стоп: повышение разрешено
-      # только после out-of-sample когорты по каждому режиму и venue.
-      - key: RISK_PER_TRADE_PCT
-        value: "1.0"
       # (#equity-is-margin-2026-09-20) Плечо не было закреплено НИГДЕ, кроме
       # дефолта config.py, — а это множитель размера каждой позиции. Эквити
       # (RISK_EQUITY_USDT выше) — капитал; экспозиция = капитал × плечо, и
@@ -760,13 +213,8 @@ services:
       # А вот предохранитель — код. Он режет FUTURES_LEVERAGE МОЛЧА: 10× при
       # этом потолке дают 10×, и позиции выходят вдвое меньше ожидаемых, что
       # видно только по размеру сделок. Поднимать вместе с плечом, не после.
-      - key: MAX_LEVERAGE
-        value: "100"
       - key: LIVE_MAX_LEVERAGE
         value: "100"
-      # Максимум 10% эквити маржи на одну позицию в limited-live.
-      - key: MAX_POSITION_MARGIN_PCT
-        value: "0.30"
       # (#no-static-position-size-2026-09-20) Абсолютный потолок ВЫКЛЮЧЕН.
       # 250 были настоящим ограничителем размера: при эквити 3000 резали сделку
       # до 250 там, где маржевый лимит разрешал 390, и не росли ни со счётом,
@@ -775,180 +223,20 @@ services:
       - key: LIVE_MAX_ORDER_NOTIONAL_USDT
         value: "0"
       # (#sizing-scales-with-equity-2026-09-19) Действующий потолок — ДОЛЯ
-      # экспозиции (капитал × плечо), растёт со счётом и плечом сама.
-      # 20% задаёт верхнюю границу одной сделки независимо от доступного плеча. Размер
-      # сделки всё равно задаёт минимум из
-      # риска, капитала, MAX_POSITION_MARGIN_PCT × плечо и этой доли.
+      # экспозиции (капитал × плечо), растёт со счётом и плечом сама. Размер
+      # сделки задаёт риск; 20% — верхняя граница одной сделки (защита от узкого
+      # стопа), а не регулятор размера.
       - key: LIVE_MAX_ORDER_NOTIONAL_PCT
         value: "20"
-      # (#limit-entry-2026-09-19) Чем входим: "market" или "limit" по цене цели
-      # зоны. Лимит даёт мейкерскую ставку и цену цели вместо дальней границы
-      # коридора, но часть сигналов не исполнится вовсе.
-      #
-      # (#sync-reverted-the-entry-type-2026-09-20) Значение держим ЗДЕСЬ, а не
-      # только в дашборде: 20.09 владелец включил limit в дашборде, а sync
-      # blueprint, сделанный ради других ключей, вернул market — и почти двое
-      # суток все 27 сделок входили по рынку при «включённом» лимите. Ключ с
-      # value: синк возвращает к записанному, и заметить это можно было только
-      # по entry_order_type в отчёте.
-      - key: ENTRY_ORDER_TYPE
-        value: "limit"
-      # (#maker-only-scalp-2026-12-04) скальп входит только лимитом;
-      # лимит исполнен, только если рынок прошёл сквозь цену заявки.
-      - key: MAKER_ONLY_ENTRY_REGIMES
-        value: "scalp,trend"
-      - key: LIMIT_FILL_REQUIRE_TRADE_THROUGH
-        value: "true"
-      # (#band-per-engine-2026-12-04) полоса фиксации до TP1 — только CRT;
-      # в тренде и reversal она резала сделки, которые потом доходили до TP1.
-      - key: TREND_CAPTURE_BAND_ENGINES
-        value: "crt"
-      # Стоп-лосс на бирже для live-позиций свопа: страховка на рестарт/деплой.
-      # Стоит дальше программного на BUFFER_PCT, чтобы при живом роботе первым
-      # срабатывал программный. В paper и dry_run не действует.
-      - key: LIVE_EXCHANGE_STOP_ENABLED
-        value: "true"
       - key: LIVE_EXCHANGE_STOP_BUFFER_PCT
         value: "0.5"
-      - key: ANTI_DRAIN_MAX_OPEN_POSITIONS
-        value: "6"
-      - key: MAX_ACTIVE_SIGNALS
-        value: "100"
       - key: MAX_TRADES_PER_DAY
         value: "100"       # Разблокировано (было 3)
-      # (#paper-vs-live-risk-2026-12-04) Профиль бумажного исследования: бумага
-      # не встаёт после серии стопов. В live эти значения не пропустит
-      # production_blockers — потолки LIVE_RAMP_* ниже.
-      - key: LIVE_RAMP_MAX_RISK_PER_TRADE_PCT
-        value: "0.25"
-      - key: LIVE_RAMP_MAX_DAILY_LOSS_PCT
-        value: "1.0"
-      - key: LIVE_RAMP_MAX_DRAWDOWN_PCT
-        value: "5.0"
-      - key: LIVE_RAMP_MAX_OPEN_POSITIONS
-        value: "2"
       - key: MAX_DAILY_LOSS_PCT
         value: "40"
-      # Anti-drain лимит совпадает с общим, чтобы не было скрытого более
-      # строгого выключателя.
-      - key: ANTI_DRAIN_MAX_DAILY_LOSS_PCT
-        value: "40"
-      - key: MAX_DRAWDOWN_PCT
-        value: "12"
 
-      # (#mss-is-not-a-confirmation-2026-09-20) Чем подтверждается вход CRT.
-      # "fvg" — только FVG; MSS остаётся бонусом к оценке, но входить по нему
-      # одному нельзя: пять сделок с MSS дали −17.26 USDT при итоге CRT −20.86,
-      # худший бакет «только MSS» — −1.72% на номинал против −0.14% у сделок
-      # с одним FVG.
-      - key: CRT_LTF_CONFIRM
-        value: "both"
-
-      # ── Symbol guard ──────────────────────────────────────────────────────
-      - key: SYMBOL_PERF_BLOCK_MAX_WINRATE
-        value: "48.0"
-      - key: SYMBOL_PERF_REDUCE_MAX_WINRATE
-        value: "48.0"
-      - key: SYMBOL_PERF_COOLDOWN_STREAK
-        value: "3"
-      - key: SYMBOL_PERF_COOLDOWN_FAILED_SETUPS
-        value: "2"
-      - key: SYMBOL_PERF_LOOKBACK
-        value: "30"
-      # (#symbol-gate-inverted-2026-09-20) Окно суждения о символе. При сутках
-      # гейт был слеп: 1-3 сделки на символ против MIN_HISTORY=12, замер 20.09
-      # дал blocked 0 / reduced 0 / ok 10, а HYPE с двумя стопами и −9.89 USDT
-      # проходил как «ok». Неделя даёт 6-14 сделок — есть на чём судить.
-      - key: SYMBOL_PERF_WINDOW_HOURS
-        value: "168.0"
-      # Двадцати сделок не набиралось даже за неделю (максимум 14), поэтому
-      # ветка ограничения не срабатывала ни разу. Порог держим ВЫШЕ
-      # MIN_HISTORY: ограничить символ должно быть труднее, чем урезать.
-      - key: SYMBOL_PERF_MIN_HISTORY
-        value: "10"
-      - key: SYMBOL_PERF_BLOCK_MIN_HISTORY
-        value: "12"
-      # (#severe-loss-needs-less-proof-2026-09-20) Крупный убыток по символу не
-      # ждёт полной выборки: доля капитала, а не сумма. 5% при депозите 300 —
-      # это 15 USDT, пять стопов по риску 1%. Замер: HYPE с −21.04 (7%) шёл в
-      # полный размер, не добрав ОДНОЙ сделки до min_history=10.
-      - key: SYMBOL_PERF_SEVERE_LOSS_PCT
-        value: "5.0"
-      - key: SYMBOL_PERF_SEVERE_MIN_HISTORY
-        value: "5"
-
-      # ── Production entry gate ─────────────────────────────────────────────
-      - key: PROD_GATE_A_PLUS_MIN_SETUP
-        value: "76.0"
-      - key: PROD_GATE_A_PLUS_MIN_CONFIDENCE
-        value: "68.0"
-      - key: PROD_GATE_A_PLUS_MIN_RR_TP1_PAPER
-        value: "0.10"
-      - key: PROD_GATE_A_MIN_SETUP
-        value: "65.0"
-      - key: PROD_GATE_A_MIN_CONFIDENCE
-        value: "62.0"
-      - key: PROD_GATE_A_MIN_RR_TP1_PAPER
-        value: "0.10"
-
-      # ── Сверка с биржей ───────────────────────────────────────────────────
-      # (#exchange-reconciliation-2026-09-16) Только live, только чтение, только
-      # ордера и позиции робота. В paper/dry_run к бирже не обращается.
-      - key: EXCHANGE_RECONCILIATION_ENABLED
-        value: "true"
-
-      # ── Validation thresholds ─────────────────────────────────────────────
-      # (#validation-expectancy-2026-12-10) 50 → 200: гейт live требует
-      # доказанного ожидания R; при окне 50 удачная серия убыточной системы
-      # открывала бы live (45 раз на истории 12.06–10.12), при 200 — ни разу.
-      # (#paradigm-2026-12-10) решение владельца 10.12: каскад — песочница;
-      # право на live — новой когортой ≥300 сделок с даты смены логики
-      - key: VALIDATION_MIN_CLOSED_SIGNALS
-        value: "300"
-      - key: VALIDATION_COHORT_START
-        value: "2026-12-11"
-
-      # ── Funding arb ───────────────────────────────────────────────────────
-      # (#arb-envelope-to-directional-2026-09-04) Выключен НАМЕРЕННО, не потому
-      # что не работал: 5 закрытых хеджей, реализовано +4.02 USDT. Решение —
-      # отдать его конверт капитала (CAPITAL_ENVELOPE_ARB_PCT = 20% эквити)
-      # направленным движкам, которые умеют занять деньги немедленно и по
-      # качеству сетапа, а не по расписанию фандинга.
-      #
-      # Значение правилось в дашборде Render, но блупринт объявлял "true" —
-      # следующий sync blueprint молча включил бы арбитраж обратно и увёл 20%
-      # у направленных. Поэтому источник правды приведён в соответствие здесь.
-      # Миграция доли автоматическая (services/capital_envelopes.effective_shares),
-      # но с условием: доля уходит, только если контур выключен И НЕ ДЕРЖИТ
-      # позиций. При открытых хеджах доля за ним сохраняется.
-      - key: ENABLE_FUNDING_ARB
-        value: "false"
-      # Наблюдение ставок HTX и OKX (#okx-funding-2026-09-12): только чтение,
-      # раз в час, независимо от выключателя арбитража — копим данные для
-      # пересчёта экономики, из-за которой контуры выключали.
-      - key: FUNDING_OBSERVE_ENABLED
-        value: "true"
-      - key: FUNDING_OBSERVE_VENUES
-        value: "htx,okx"
-      - key: FUNDING_OBSERVE_INTERVAL_MIN
-        value: "60"
       - key: ENABLE_FUTURES
         value: "true"
-      - key: FUNDING_ARB_SYMBOLS
-        value: BTC/USDT,ETH/USDT,SOL/USDT,DOGE/USDT,XRP/USDT,SUI/USDT
-      - key: FUNDING_ARB_AUTO_OPEN_PAPER
-        value: "true"
-
-      # ── Межбиржевой арбитраж: ТОРГОВЛЯ ВЫКЛЮЧЕНА ──────────────────────────
-      # 14 закрытых, −1.25 USDT, ВСЕ по `spread_flipped`: спред схлопывается
-      # раньше, чем carry покроет 0.2% комиссий. Причина структурная — REST
-      # через ccxt отстаёт от колокации, возможность видна уже мёртвой.
-      # Настройками не лечится, поэтому флаг, а не подбор порогов.
-      # Снятие спреда продолжает работать (проверка качества фида HTX) —
-      # выключено только ОТКРЫТИЕ позиций. Возврат — при смене тарифа
-      # (комиссии ~0.04% круг) или быстром канале данных.
-      - key: CROSS_FARB_ENABLED
-        value: "false"
 
   # ── Web (Next.js) ──────────────────────────────────────────────────────────
   - type: web

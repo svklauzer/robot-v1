@@ -132,3 +132,17 @@ def analytics_donchian_coins(tf: str = "1d", refresh: bool = False):
     from services import donchian_coins
 
     return donchian_coins.start_or_get(tf, refresh=refresh)
+
+
+@router.get("/xs-momentum", dependencies=[Depends(require_owner_action)])
+def analytics_xs_momentum(refresh: bool = False):
+    """(#xs-momentum-2026-12-28) Кросс-секционный моментум на дневках OKX по
+    всем символам книг Дончиана: лонг верхней трети по доходности за L дней,
+    шорт нижней, нейтрально по долларам, семь перекрывающихся недельных
+    портфелей; издержки и funding; контроль — ранжирование по случайным
+    блужданиям с той же инерцией ног; соседи L и walk-forward. Правило и
+    вердикт заданы в модуле до прогона. Фоновый расчёт: первый запрос
+    запускает, следующие возвращают статус или итог. Торговлю не меняет."""
+    from services import xs_momentum
+
+    return xs_momentum.start_or_get(refresh=refresh)

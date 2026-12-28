@@ -5,67 +5,30 @@ from core.config import Settings, settings
 from services.live_safety import LiveSafetyService
 
 
-# ── Ловушка кэпа нотионала ────────────────────────────────────────────────────
+# ── Блокеры готовности после удаления каскада (#config-cleanup-2026-12-28) ──
+# Рампа риска, кэп нотионала по сайзингу каскада, ось грейда и учёт маржи
+# параллельных контуров ушли вместе с каскадом, сеткой и арбитражем. Остались
+# инфраструктура, согласованность глобальных рубильников live и опечатки режимов.
 
 def _live_settings(**over):
-    base = dict(
-        APP_ENV="development",
-        ENABLE_LIVE_ORDERS=True,
-        TRADING_MODE="live_limited",
-        ROBOT_MODE="live",
-        TELEGRAM_BOT_TOKEN="token",
-        RISK_EQUITY_USDT=950.0,
-        MAX_POSITION_MARGIN_PCT=0.13,
-        LIVE_MAX_LEVERAGE=1.0,
-    )
+    base = dict(APP_ENV="development", ENABLE_LIVE_ORDERS=True, TRADING_MODE="live_limited",
+                ROBOT_MODE="live", TELEGRAM_BOT_TOKEN="token")
     base.update(over)
     return Settings(**base)
 
 
-# (#no-static-position-size-2026-09-20) Абсолютный кэп выключен по умолчанию и
-# оставлен аварийным. Эти три случая проверяют именно его, поэтому долю в них
-# гасим явно — иначе она замещает абсолют и блокер не о чем предупреждать.
-def test_notional_cap_below_position_size_blocks_live():
-    """Кэп 25 USDT против типового нотионала ~124 — в первый же день live
-    КАЖДЫЙ ордер был бы отклонён. Ловим до старта, а не по логам."""
-    blockers = _live_settings(LIVE_MAX_ORDER_NOTIONAL_USDT=25.0,
-                              LIVE_MAX_ORDER_NOTIONAL_PCT=0.0).production_blockers()
-
-    assert any("order notional cap" in b for b in blockers), blockers
+def test_consistent_global_live_switches_raise_no_blockers():
+    assert _live_settings().production_blockers() == []
 
 
-def test_notional_cap_above_position_size_passes():
-    blockers = _live_settings(LIVE_MAX_ORDER_NOTIONAL_USDT=150.0,
-                              LIVE_MAX_ORDER_NOTIONAL_PCT=0.0).production_blockers()
-
-    assert not any("order notional cap" in b for b in blockers), blockers
+def test_global_live_switch_with_paper_robot_mode_is_blocked():
+    blockers = _live_settings(ROBOT_MODE="paper").production_blockers()
+    assert any("ROBOT_MODE=paper" in b for b in blockers), blockers
 
 
-def test_a_share_of_exposure_never_trips_the_blocker():
-    """Доля растёт вместе с типовым размером позиции и по построению не может
-    оказаться ниже него — ради этого её и вводили."""
-    blockers = _live_settings(LIVE_MAX_ORDER_NOTIONAL_USDT=0.0,
-                              LIVE_MAX_ORDER_NOTIONAL_PCT=20.0).production_blockers()
-
-    assert not any("order notional cap" in b for b in blockers), blockers
-
-
-def test_small_position_sizing_also_satisfies_a_small_cap():
-    """Второй легальный путь на этап ramp-up — снизить размер позиции."""
-    blockers = _live_settings(
-        LIVE_MAX_ORDER_NOTIONAL_USDT=25.0, LIVE_MAX_ORDER_NOTIONAL_PCT=0.0,
-        MAX_POSITION_MARGIN_PCT=0.02
-    ).production_blockers()
-
-    assert not any("order notional cap" in b for b in blockers), blockers
-
-
-def test_leverage_requires_futures():
-    blockers = _live_settings(
-        LIVE_MAX_ORDER_NOTIONAL_USDT=150.0, LIVE_MAX_LEVERAGE=5.0, ENABLE_FUTURES=False
-    ).production_blockers()
-
-    assert any("LIVE_MAX_LEVERAGE" in b for b in blockers), blockers
+def test_a_typo_in_the_donchian_mode_is_a_blocker_not_a_silent_fallback():
+    blockers = _live_settings(DONCHIAN_EXECUTION_MODE="lvie").production_blockers()
+    assert any("DONCHIAN_EXECUTION_MODE" in b for b in blockers), blockers
 
 
 # ── Дневной лимит числа сделок ────────────────────────────────────────────────

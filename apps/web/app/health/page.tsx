@@ -340,12 +340,8 @@ export default function HealthPage() {
         </Panel>
       </section>
 
-      {/* (#capital-envelopes-2026-08-21) Кто на какую долю депозита претендует.
-          До конвертов три контура делили счёт вслепую: направленные 70% +
-          арбитраж ~42% (2 хеджа × 10.5% × 2 ноги) + сетка 5% ≈ 117% при
-          капитале 950. Связи не было — used_margin() видит только Signal.
-          В бумаге безвредно (эквити константа), в live отказ по марже получил
-          бы не «лишний» контур, а тот, кто открылся последним. */}
+      {/* (#capital-envelopes-2026-08-21) Доля депозита под контур. С 28.12
+          контур с деньгами один — Дончиан (#bury-cascade-2026-12-28). */}
       {envelopes && (
         <section className="rounded-2xl border border-emerald-900/70 bg-emerald-950/10 p-5">
           <div className="mb-4 flex flex-col gap-2 md:flex-row md:items-center md:justify-between">
@@ -502,10 +498,8 @@ export default function HealthPage() {
                       <span className="ml-2 text-emerald-100/50">
                         · {formatNumber(c.envelope_usdt)} USDT маржи
                       </span>
-                      {/* Плечо у контуров разное: направленные под
-                          FUTURES_LEVERAGE, сетка под GRID_LEVERAGE, а у funding
-                          arb спотовая нога фондируется целиком. Общим
-                          множителем его давать нельзя. */}
+                      {/* Плечо у позиций своё (изолированная маржа Дончиана
+                          под стоп), общим множителем его давать нельзя. */}
                       {c.notional_usdt != null && c.leverage > 1 && (
                         <span className="ml-1 text-sky-300/70" title={c.leverage_note}>
                           → {formatNumber(c.notional_usdt)} нотионала ({c.leverage}×)
@@ -514,10 +508,8 @@ export default function HealthPage() {
                     </span>
                   </div>
 
-                  {/* Занятость есть у всех трёх контуров: used_usdt() считает
-                      направленные (Signal), хеджи арбитража (×2 нотионала) и
-                      маржу исполненных уровней сетки. null — посчитать нечем,
-                      и это НЕ ноль: пустая полоса означала бы «свободно». */}
+                  {/* Занятость — маржа live-позиций Дончиана. null — посчитать
+                      нечем, и это НЕ ноль: пустая полоса означала бы «свободно». */}
                   {usedPct != null ? (
                     <div className="mt-2">
                       <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-800">

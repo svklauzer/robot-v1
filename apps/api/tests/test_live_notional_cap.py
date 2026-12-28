@@ -184,18 +184,3 @@ def test_spot_order_keeps_base_units(monkeypatch):
     )
 
     assert captured["amount"] == 1000.0
-
-
-def test_production_blocker_still_guards_the_mismatch():
-    """Основная защита — не дать включить live с кэпом ниже размера позиции."""
-    from core.config import Settings
-
-    blockers = Settings(
-        APP_ENV="development", ENABLE_LIVE_ORDERS=True, TRADING_MODE="live_limited",
-        ROBOT_MODE="live", TELEGRAM_BOT_TOKEN="t",
-        RISK_EQUITY_USDT=950.0, MAX_POSITION_MARGIN_PCT=0.13,
-        LIVE_MAX_ORDER_NOTIONAL_USDT=25.0, LIVE_MAX_ORDER_NOTIONAL_PCT=0.0,
-        LIVE_MAX_LEVERAGE=1.0,
-    ).production_blockers()
-
-    assert any("order notional cap" in b for b in blockers)
