@@ -460,15 +460,13 @@ def test_mode_change_is_reported_to_the_owner(cfg, ex, monkeypatch):
 # ── капитал ─────────────────────────────────────────────────────────────────
 
 def test_envelope_share_is_reserved_only_for_live(cfg, monkeypatch):
-    monkeypatch.setattr(settings, "ENABLE_FUNDING_ARB", False, raising=False)
-    monkeypatch.setattr(settings, "GRID_ENABLED", False, raising=False)
-    monkeypatch.setattr(env, "_arb_holds", lambda db: False)
-    monkeypatch.setattr(env, "_grid_holds", lambda: False)
+    """(#bury-cascade-2026-12-28) Контур с деньгами один — Дончиан: доля занята
+    только в live или пока книги держат live-позиции."""
     monkeypatch.setattr(env, "_donchian_holds", lambda: False)
     monkeypatch.setattr(settings, "DONCHIAN_EXECUTION_MODE", "dry_run")
     shares = env.effective_shares(db=None)
     assert shares[env.DONCHIAN] == 0.0
-    assert shares[env.DIRECTIONAL] == pytest.approx(sum(env.configured_shares().values()))
+    assert shares["_released_pct"] == pytest.approx(env.configured_shares()[env.DONCHIAN])
     monkeypatch.setattr(settings, "DONCHIAN_EXECUTION_MODE", "live")
     shares = env.effective_shares(db=None)
     assert shares[env.DONCHIAN] == pytest.approx(settings.DONCHIAN_ENVELOPE_PCT)
@@ -520,50 +518,3 @@ def test_executor_mode_override_is_explicit_and_typo_safe(monkeypatch):
     assert cid.startswith("rbtdchsl")
 
 
-def test_reconciliation_treats_donchian_positions_and_stops_as_the_robots(monkeypatch):
-    from services import exchange_reconciliation as recon
-    from services.exchange_reconciliation import ExchangeReconciliationService
-    from services.live_executor import LiveExecutor
-
-    btc = "BTC/USDT:USDT"
-
-    class _Exchange:
-        def contract_size(self, _s):
-            return 0.01
-
-        def fetch_positions(self):
-            return [{"symbol": btc, "side": "long", "contracts": 5, "contractSize": 0.01, "marginMode": "isolated"}]
-
-        def fetch_open_orders(self, symbol=None):
-            return []
-
-        def fetch_open_stop_orders(self, symbol):
-            if symbol == btc:
-                return [{"id": "s1", "clientOrderId": "rbtdchsl0001", "side": "sell",
-                         "stopLossPrice": 60000, "amount": 5}]
-            return []
-
-    class _DB:
-        def query(self, *_a, **_k):
-            return self
-
-        def filter(self, *_a, **_k):
-            return self
-
-        def all(self):
-            return []
-
-    monkeypatch.setattr(settings, "ACTIVE_EXCHANGE", "okx")
-    monkeypatch.setattr(settings, "OKX_SYMBOLS", "BTC/USDT")
-    monkeypatch.setattr(settings, "TREND_MARGIN_MODE", "isolated")
-    monkeypatch.setattr(LiveExecutor, "effective_mode", classmethod(lambda cls: "live"))
-    monkeypatch.setattr(dl, "exchange_footprint", lambda: [
-        {"symbol": btc, "side": "long", "margin_mode": "isolated", "qty": 0.05, "stop_id": "s1",
-         "tag": "donchian:1d:BTC/USDT"}])
-    executor = LiveExecutor.__new__(LiveExecutor)
-    executor.client = _Exchange()
-    recon._LAST = None
-    result = ExchangeReconciliationService(executor=executor).reconcile(_DB(), bot_id=1)
-    assert result["mismatches"] == [], result["mismatches"]
-    assert not [w for w in result["warnings"] if w["type"] in ("untracked_position_in_robot_margin_mode",
-                                                               "stray_robot_stop", "exchange_above_book")]

@@ -200,7 +200,7 @@ def test_recent_block_is_the_last_fold_only_and_does_not_move_the_recommendation
 
 
 def test_worker_writes_nothing_into_books(monkeypatch):
-    from services import candle_store, tp_reachability
+    from services import candle_store, trade_costs
 
     data = _data()
     now = T0 + 1501 * DAY
@@ -221,7 +221,7 @@ def test_worker_writes_nothing_into_books(monkeypatch):
     monkeypatch.setattr(de.DonchianBook, "record_validation", no)
     monkeypatch.setattr(tt, "_groups", lambda: groups)
     monkeypatch.setattr(tt, "_load", lambda s, tf, days: data[s])
-    monkeypatch.setattr(tp_reachability, "round_trip_cost_pct", lambda s: 0.1)
+    monkeypatch.setattr(trade_costs, "round_trip_cost_pct", lambda s: 0.1)
     monkeypatch.setattr(candle_store, "forget", lambda s, tf: None)
     monkeypatch.setattr(RS, "PATHS", 20)
     try:

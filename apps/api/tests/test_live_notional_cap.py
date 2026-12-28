@@ -186,69 +186,6 @@ def test_spot_order_keeps_base_units(monkeypatch):
     assert captured["amount"] == 1000.0
 
 
-@pytest.mark.anyio
-async def test_rejected_live_order_does_not_create_a_position(monkeypatch):
-    """Биржа отказала — позиции быть не должно НИ ЗДЕСЬ, ни там.
-
-    Логировать расхождение недостаточно: пока позиция заводится, каждая
-    следующая сделка увеличивает разрыв, а reduceOnly-выходы уходят в пустоту.
-    """
-    from types import SimpleNamespace
-
-    from services.execution_engine import ExecutionEngine
-
-    class _DB:
-        def __init__(self):
-            self.added = []
-
-        def add(self, obj):
-            self.added.append(obj)
-
-        def flush(self):
-            pass
-
-        def query(self, *_a, **_k):
-            return self
-
-        def filter(self, *_a, **_k):
-            return self
-
-        def first(self):
-            return None
-
-    engine = ExecutionEngine.__new__(ExecutionEngine)
-    engine.db = _DB()
-    engine.client = SimpleNamespace(amount_to_precision=lambda _s, a: a)
-    engine.telegram = SimpleNamespace(owner_alert=_noop_async)
-    engine.plan_builder = None
-
-    signal = SimpleNamespace(
-        id=1, bot_id=1, symbol="ADA/USDT", side="long",
-        stop_price=0.24, tp_json={"tp1": 0.26, "tp2": 0.27}, plan_json={},
-        qty=1000.0, required_margin=100.0,
-        net_pnl_tp1=1.0, net_pnl_tp2=2.0, net_pnl_stop=-1.0,
-        net_rr_tp1=0.8, net_rr_tp2=1.4,
-    )
-
-    monkeypatch.setattr(
-        ExecutionEngine, "_submit_live",
-        lambda *_a, **_k: {"mode": "live", "ok": False, "status": "error", "error": "notional>25"},
-    )
-
-    result = await engine.open_paper_position(
-        bot=SimpleNamespace(id=1), signal=signal, entry_price=0.25,
-    )
-
-    assert result["status"] == "live_rejected"
-    assert result["position"] is None, "позиция заведена вопреки отказу биржи"
-    assert result["order"] is None
-    assert engine.db.added == [], "в БД не должно попасть ничего"
-
-
-async def _noop_async(*_a, **_k):
-    return None
-
-
 def test_production_blocker_still_guards_the_mismatch():
     """Основная защита — не дать включить live с кэпом ниже размера позиции."""
     from core.config import Settings

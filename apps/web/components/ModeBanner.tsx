@@ -4,15 +4,19 @@ import { useEffect, useRef, useState } from "react";
 import { apiGet } from "../lib/api";
 import { useVisiblePolling } from "../lib/useVisiblePolling";
 
+// (#bury-cascade-2026-12-28) Деньгами торгует только Дончиан: режим — самый
+// «денежный» среди книг в торговле (хоть одна в live → LIVE и т. д.).
 type LiveState = {
   effective_mode?: string;      // off | dry_run | live
   configured_mode?: string;
-  enable_live_orders?: boolean;
-  robot_mode?: string;
-  trading_mode?: string;
+  enable_live_orders?: boolean; // DONCHIAN_LIVE_ENABLED
   execution_market?: string;
   active_exchange?: string;
+  books?: Record<string, { configured_mode?: string; effective_mode?: string; blockers?: number; error?: string }>;
 };
+
+const TF_LABEL: Record<string, string> = { "1w": "W1", "1d": "D1", "4h": "H4", "1h": "H1", "15m": "M15", "5m": "M5" };
+const MODE_LABEL: Record<string, string> = { paper: "бумага", dry_run: "dry run", live: "LIVE" };
 
 // Визуальная схема режима. LIVE — красный (реальные деньги), DRY-RUN — янтарь
 // (живой путь логируется, но ордера не уходят), PAPER — спокойный изумруд.
@@ -84,11 +88,14 @@ export default function ModeBanner() {
         {/* Биржа — на каждой странице: переключение ACTIVE_EXCHANGE меняет то,
             куда уходят ордера, и это не должно быть видно только на Health. */}
         <span className="rounded bg-black/30 px-1.5 py-0.5 font-bold">{exchange ?? "—"}</span>
-        <span>robot: {state.robot_mode ?? "—"}</span>
-        <span>trading: {state.trading_mode ?? "—"}</span>
+        {Object.entries(state.books || {}).map(([tf, b]) => (
+          <span key={tf} title={b.blockers ? `блокеров перехода в live: ${b.blockers}` : undefined}>
+            {TF_LABEL[tf] || tf}: {b.error ? "ошибка" : MODE_LABEL[String(b.effective_mode)] || b.effective_mode || "—"}
+          </span>
+        ))}
         <span>market: {state.execution_market ?? "—"}</span>
-        {mode === "dry_run" && state.enable_live_orders === false && (
-          <span className="opacity-70">(live заблокирован флагом)</span>
+        {mode !== "live" && state.enable_live_orders === false && (
+          <span className="opacity-70">(live Дончиана выключен флагом)</span>
         )}
       </div>
     </div>

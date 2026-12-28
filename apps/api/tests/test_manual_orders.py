@@ -3,7 +3,8 @@
 Владелец торгует руками на OKX/HTX, где работает робот. Требование: ручные
 ордера и позиции робот не трогает, а для него капитал — свободная маржа (биржа
 уже вычла ручные) плюс плечо из конфига. Здесь — опознавание ордеров робота и
-капитал; стопы и закрытие — в test_exchange_stop / test_live_close_safety.
+капитал; запросы стопов — в test_exchange_stop_orders.
+(#bury-cascade-2026-12-28) Тесты учёта маржи и цикла каскада удалены вместе с ним.
 """
 from __future__ import annotations
 
@@ -12,7 +13,6 @@ from types import SimpleNamespace
 import pytest
 
 from core.config import settings
-from services.exposure_guard import ExposureGuard
 from services.htx_client import HTXClient
 from services.live_executor import LiveExecutor
 from services.okx_client import OKXClient
@@ -112,26 +112,6 @@ def test_paper_capital_is_unchanged(monkeypatch):
     assert ex.effective_equity_usdt(robot_margin_usdt=400.0) == 3000.0
 
 
-def _signal(status, mode, margin, partial=None):
-    plan = {"execution": {"mode": mode}} if mode else {}
-    if partial:
-        plan["tp1_partial"] = partial
-    return SimpleNamespace(status=status, plan_json=plan, required_margin=margin)
-
-
-def test_only_positions_opened_on_the_exchange_add_margin(monkeypatch):
-    signals = [
-        _signal("opened", "live", 200.0),
-        _signal("tp1", "live", 100.0, partial={"closed_qty": 50, "remaining_qty": 50}),
-        _signal("published", "live", 300.0),        # ещё не вошли — маржи на бирже нет
-        _signal("opened", "paper", 250.0),          # из paper — на бирже не существует
-        _signal("breakeven", None, 150.0),
-    ]
-    monkeypatch.setattr(ExposureGuard, "active_signals", lambda self, db, bot_id: signals)
-
-    assert ExposureGuard().live_position_margin(None, 1) == pytest.approx(250.0)
-
-
 def test_a_live_fill_drops_the_cached_balance(monkeypatch):
     from tests.test_live_margin_mode import SYMBOL, _Client
 
@@ -148,14 +128,6 @@ def test_a_live_fill_drops_the_cached_balance(monkeypatch):
                           leverage=1, reference_price=1.4, purpose="trend_open")
 
     assert res.ok and ex._bal_cache == {}
-
-
-def test_the_loop_passes_the_robot_margin_into_capital():
-    from pathlib import Path
-
-    source = (Path(__file__).resolve().parents[1] / "main.py").read_text(encoding="utf-8")
-    assert source.count("to_thread(effective_equity_usdt, robot_live_margin_usdt(db, bot))") == 2
-    assert "to_thread(effective_equity_usdt)" not in source
 
 
 # ── нет баланса в live — нет сделок (#no-paper-equity-in-live-2026-09-17) ───────
@@ -177,49 +149,3 @@ def test_live_empty_account_is_zero_not_paper_equity(monkeypatch):
     monkeypatch.setattr(settings, "RISK_EQUITY_USDT", 3000.0)
 
     assert ex.effective_equity_usdt(strict=True) == 0.0
-
-
-def test_loop_equity_is_none_in_live_without_balance(monkeypatch):
-    import main
-    from services import live_executor as live_module
-
-    monkeypatch.setattr(LiveExecutor, "effective_mode", classmethod(lambda cls: "live"))
-    monkeypatch.setattr(live_module.LIVE_EXECUTOR, "effective_equity_usdt",
-                        lambda **_k: None)
-    assert main.effective_equity_usdt(0.0) is None
-
-    def boom(**_k):
-        raise RuntimeError("client broken")
-
-    monkeypatch.setattr(live_module.LIVE_EXECUTOR, "effective_equity_usdt", boom)
-    assert main.effective_equity_usdt(0.0) is None, "в live исключение не должно превращаться в бумажный капитал"
-
-
-def test_paper_loop_equity_is_unchanged(monkeypatch):
-    import main
-
-    monkeypatch.setattr(LiveExecutor, "effective_mode", classmethod(lambda cls: "dry_run"))
-    monkeypatch.setattr(settings, "RISK_EQUITY_USDT", 3000.0)
-    assert main.effective_equity_usdt(0.0) == 3000.0
-
-
-def test_lifecycle_does_not_open_without_live_balance(monkeypatch):
-    from services.signal_lifecycle import SignalLifecycleManager
-    from services import live_executor as live_module
-
-    monkeypatch.setattr(LiveExecutor, "effective_mode", classmethod(lambda cls: "live"))
-    monkeypatch.setattr(ExposureGuard, "live_position_margin", lambda self, db, bot_id: 0.0)
-    manager = SignalLifecycleManager.__new__(SignalLifecycleManager)
-    for value in (None, 0.0):
-        monkeypatch.setattr(live_module.LIVE_EXECUTOR, "effective_equity_usdt", lambda value=value, **_k: value)
-        assert manager._equity_usdt(object(), SimpleNamespace(id=1)) is None
-
-
-def test_the_robot_loop_skips_entries_before_live_safety_without_balance():
-    from pathlib import Path
-
-    source = (Path(__file__).resolve().parents[1] / "main.py").read_text(encoding="utf-8")
-    loop = source.split("async def background_robot_loop", 1)[1].split("\nasync def ", 1)[0]
-    skip = loop.index('reason="loop_skip_live_balance"')
-    assert skip < loop.index("await loop.step(")
-    assert "if equity_usdt else {}" in loop, "live-safety не должен считаться от пустого капитала"

@@ -313,7 +313,7 @@ def running() -> bool:
 
 
 def _worker(tf: str) -> None:
-    from services import candle_store, tp_reachability
+    from services import candle_store, trade_costs
 
     def progress(msg: str) -> None:
         with _LOCK:
@@ -323,7 +323,7 @@ def _worker(tf: str) -> None:
         book = E.get_book(tf)
         cells = cells_for(book)
         res = coins_run(tf, tt._groups(), cells, lambda s: tt._load(s, tf, W.DAYS[tf]),
-                        lambda s: float(tp_reachability.round_trip_cost_pct(s)), int(time.time() * 1000),
+                        lambda s: float(trade_costs.round_trip_cost_pct(s)), int(time.time() * 1000),
                         progress=progress, forget=lambda s: candle_store.forget(s, tf))
         with E._LOCK:
             history = list(book.history)

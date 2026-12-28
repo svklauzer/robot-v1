@@ -517,25 +517,6 @@ def test_exchange_position_counts_only_the_trade_margin_mode(monkeypatch):
     assert ex.exchange_position_base(SYMBOL, "short", "swap", None) == pytest.approx(500.0)
 
 
-def test_engine_asks_for_the_position_in_the_route_margin_mode(monkeypatch):
-    from services import live_executor as live_module
-    from services.execution_engine import ExecutionEngine
-    from services.market_routing import TradeRoute
-
-    seen = {}
-
-    def _fake(symbol, side, market_type, margin_mode=None):
-        seen.update(symbol=symbol, side=side, market_type=market_type, margin_mode=margin_mode)
-        return 150.0
-
-    monkeypatch.setattr(live_module.LIVE_EXECUTOR, "exchange_position_base", _fake)
-    route = TradeRoute(market_type="swap", exchange_symbol=SYMBOL, base_symbol="XRP/USDT",
-                       side="short", leverage=1, margin_mode="isolated", reason="test")
-
-    assert ExecutionEngine._exchange_position_base(route, SimpleNamespace(side="SHORT")) == 150.0
-    assert seen == {"symbol": SYMBOL, "side": "short", "market_type": "swap", "margin_mode": "isolated"}
-
-
 def test_reconcile_finds_an_htx_order_whose_id_came_back_as_a_number(monkeypatch):
     client_id = HTXClient.make_client_order_id("trend_open")
     ex = LiveExecutor.__new__(LiveExecutor)

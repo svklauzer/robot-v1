@@ -89,30 +89,3 @@ def test_legacy_signal_without_routing_is_restored_from_side(futures_on):
     assert restored.exchange_symbol == "BTC/USDT:USDT"
 
 
-def test_plan_costs_follow_the_trade_market(monkeypatch, futures_on):
-    """Экономика плана обязана считаться по комиссии своего рынка.
-
-    Это и есть цена ошибки: спотовый round-trip 0.4% против свопового 0.1%.
-    На типичном ходе 0.5–2% разница решает, есть у сделки edge или нет.
-    """
-    from services.cost_engine import CostEngine
-
-    engine = CostEngine()
-    monkeypatch.setattr(settings, "SPOT_TAKER_FEE", 0.002)
-    monkeypatch.setattr(settings, "FUTURES_TAKER_FEE", 0.0005)
-    monkeypatch.setattr(engine.htx, "trading_fee_rates", lambda *_a, **_k: {})
-
-    spot = engine.estimate(
-        symbol="BTC/USDT", market_type="spot", side="long",
-        entry_price=100.0, exit_price=101.0, qty=1.0,
-        liquidity="taker", holding_funding_periods=0, leverage=1,
-    )
-    swap = engine.estimate(
-        symbol="BTC/USDT", market_type="swap", side="short",
-        entry_price=100.0, exit_price=99.0, qty=1.0,
-        liquidity="taker", holding_funding_periods=1, leverage=1,
-    )
-
-    assert spot.fee_rate == pytest.approx(0.002)
-    assert swap.fee_rate == pytest.approx(0.0005)
-    assert spot.total_cost > swap.total_cost

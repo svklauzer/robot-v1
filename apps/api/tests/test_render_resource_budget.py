@@ -92,112 +92,6 @@ def test_memory_is_logged_periodically_from_startup():
     assert '"memory_usage"' in main_src
 
 
-# ── readonly-скан ───────────────────────────────────────────────────────────
-
-@pytest.fixture
-def scan(monkeypatch):
-    import main
-
-    calls = {"n": 0}
-
-    def fake_compute():
-        calls["n"] += 1
-        return {"status": "ok", "results": [], "symbols": [], "n": calls["n"]}
-
-    monkeypatch.setattr(main, "_intelligence_scan_compute", fake_compute)
-    monkeypatch.setitem(main._SCAN_CACHE, "payload", None)
-    monkeypatch.setitem(main._SCAN_CACHE, "at", 0.0)
-    monkeypatch.setattr(settings, "INTEL_SCAN_CACHE_SEC", 60.0, raising=False)
-    return main, calls
-
-
-def test_a_fresh_scan_is_served_from_cache(scan):
-    main, calls = scan
-    first = main.intelligence_scan_readonly()
-    second = main.intelligence_scan_readonly()
-    assert calls["n"] == 1
-    assert first["cache"]["hit"] is False and second["cache"]["hit"] is True
-    assert second["n"] == 1
-
-
-def test_an_expired_cache_rescans(scan):
-    # (#ui-speed-2026-12-05) устаревший кеш отдаётся сразу, пересчёт — в фоне
-    main, calls = scan
-    main.intelligence_scan_readonly()
-    main._SCAN_CACHE["at"] = time.time() - 61
-    stale = main.intelligence_scan_readonly()
-    assert stale["cache"]["hit"] is True and stale["cache"]["refreshing"] is True
-    assert main._SCAN_CACHE_LOCK.acquire(timeout=5)       # фоновый пересчёт закончился
-    main._SCAN_CACHE_LOCK.release()
-    assert calls["n"] == 2 and main._SCAN_CACHE["payload"]["n"] == 2
-
-
-def test_an_overlapping_call_does_not_start_a_second_scan(scan):
-    main, calls = scan
-    main.intelligence_scan_readonly()
-    main._SCAN_CACHE["at"] = time.time() - 61              # кеш устарел
-    assert main._SCAN_CACHE_LOCK.acquire(blocking=False)   # скан идёт в другом потоке
-    try:
-        out = main.intelligence_scan_readonly()
-    finally:
-        main._SCAN_CACHE_LOCK.release()
-    assert calls["n"] == 1
-    assert out["cache"]["refreshing"] is True
-
-
-def test_without_any_result_an_overlap_answers_busy(scan):
-    main, calls = scan
-    assert main._SCAN_CACHE_LOCK.acquire(blocking=False)
-    try:
-        out = main.intelligence_scan_readonly()
-    finally:
-        main._SCAN_CACHE_LOCK.release()
-    assert out["status"] == "busy" and calls["n"] == 0
-
-
-def test_a_failed_scan_is_not_cached(scan, monkeypatch):
-    main, calls = scan
-    monkeypatch.setattr(main, "_intelligence_scan_compute",
-                        lambda: {"status": "error", "results": []})
-    main.intelligence_scan_readonly()
-    assert main._SCAN_CACHE["payload"] is None
-
-
-def test_the_trading_loop_does_not_use_the_readonly_scan():
-    loop_src = (ROOT / "apps/api/workers/robot_loop.py").read_text(encoding="utf-8")
-    assert "intelligence_scan_readonly" not in loop_src
-    assert "_SCAN_CACHE" not in loop_src
-
-
-# ── датасет сделок ──────────────────────────────────────────────────────────
-
-def test_outcome_stats_recount_only_when_the_file_changes(tmp_path, monkeypatch):
-    import main
-    from services import ml_trade_logger
-
-    path = tmp_path / "trade_outcomes.jsonl"
-    path.write_text(json.dumps({"labels": {"is_win": True}, "symbol": "BTC/USDT"}) + "\n",
-                    encoding="utf-8")
-    monkeypatch.setattr(ml_trade_logger.MLTradeLogger, "_resolve_path", lambda self, p: path)
-    main._OUTCOME_STATS_CACHE.clear()
-
-    parsed = {"n": 0}
-    real_loads = json.loads
-
-    def counting_loads(*a, **kw):
-        parsed["n"] += 1
-        return real_loads(*a, **kw)
-
-    monkeypatch.setattr(json, "loads", counting_loads)
-    assert main.ml_outcomes_stats()["count"] == 1
-    assert main.ml_outcomes_stats()["count"] == 1
-    assert parsed["n"] == 1, "без изменений файла разбора быть не должно"
-
-    with path.open("a", encoding="utf-8") as f:
-        f.write(json.dumps({"labels": {"is_loss": True}}) + "\n")
-    assert main.ml_outcomes_stats()["count"] == 2
-
-
 # ── журнал egress ───────────────────────────────────────────────────────────
 
 @pytest.fixture
@@ -263,8 +157,8 @@ def test_okx_loads_only_spot_and_swap_markets(monkeypatch):
 
 # ── дашборд ─────────────────────────────────────────────────────────────────
 
-POLLING_PAGES = ("app/funding/page.tsx", "app/grid/page.tsx", "app/health/page.tsx",
-                 "app/intelligence/page.tsx", "app/orderbook/page.tsx",
+# (#bury-cascade-2026-12-28) страницы удалённых контуров ушли вместе с ними
+POLLING_PAGES = ("app/page.tsx", "app/health/page.tsx", "app/donchian/page.tsx",
                  "components/ModeBanner.tsx")
 
 
@@ -301,52 +195,3 @@ def test_the_blueprint_gives_the_web_service_the_internal_api_address():
     assert ("- key: API_INTERNAL_HOSTPORT\n        fromService:\n          type: web\n"
             "          name: robot-api\n          property: hostport") in web
     assert "- key: API_BASE_URL" in web
-
-
-# ── надпись о правиле на TP1 (#tp1-rule-label-2026-09-16) ────────────────────
-
-def test_the_trade_card_reads_the_tp1_rule_from_the_trade_snapshot():
-    """С 11.09 фиксации на TP1 нет, а карточка сделки писала «на TP1
-    фиксируется 50%» для всех. Надпись обязана идти из снимка конфига сделки,
-    а снимок — содержать поля, которые она читает."""
-    from services.decision_config import snapshot
-
-    exit_cfg = snapshot(market_type="swap", fee_rate=0.0005, leverage=1)["exit"]
-    for key in ("tp1_partial_enabled", "tp1_partial_share", "post_tp1_lock_frac"):
-        assert key in exit_cfg, key
-
-    page = _web("app/signals/page.tsx")
-    label = page.split("function tp1RuleLabel", 1)[1].split("\nfunction ", 1)[0]
-    for key in ("tp1_partial_enabled", "tp1_partial_share", "post_tp1_lock_frac"):
-        assert f"exit.{key}" in label, key
-    assert "$ = вся позиция · на TP1 фиксируется 50%</span>" not in page
-
-
-def test_a_hung_refresh_is_abandoned_and_a_new_one_starts(scan):
-    """(#scan-watchdog-2026-12-08) Зависший пересчёт не должен держать замок
-    вечно: 08.12 скан отдавал кеш 20-часовой давности."""
-    main, calls = scan
-    main.intelligence_scan_readonly()
-    main._SCAN_CACHE["at"] = time.time() - 4000
-    assert main._SCAN_CACHE_LOCK.acquire(blocking=False)          # «зависший» поток
-    main._SCAN_CACHE["started"] = time.time() - (main._SCAN_MAX_REFRESH_SEC + 5)
-    stale = main.intelligence_scan_readonly()
-    assert stale["cache"]["stale"] is True and stale["cache"]["refreshing"] is True
-    assert main._SCAN_CACHE_LOCK.acquire(timeout=5)               # новый пересчёт закончился
-    main._SCAN_CACHE_LOCK.release()
-    assert calls["n"] == 2 and main._SCAN_CACHE["payload"]["n"] == 2
-    assert main._SCAN_CACHE["failures"] == 0 and main._SCAN_CACHE["error"] is None
-
-
-def test_a_young_refresh_is_not_abandoned(scan):
-    main, calls = scan
-    main.intelligence_scan_readonly()
-    main._SCAN_CACHE["at"] = time.time() - 61
-    assert main._SCAN_CACHE_LOCK.acquire(blocking=False)
-    main._SCAN_CACHE["started"] = time.time() - 5
-    try:
-        out = main.intelligence_scan_readonly()
-    finally:
-        main._SCAN_CACHE_LOCK.release()
-        main._SCAN_CACHE["started"] = 0.0
-    assert calls["n"] == 1 and out["cache"]["refreshing"] is True

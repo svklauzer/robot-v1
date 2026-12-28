@@ -82,7 +82,7 @@ def test_worker_runs_both_systems_and_frees_memory(monkeypatch):
     monkeypatch.setattr(candle_store, "get",
                         lambda sym, *, tf, days, max_pages: (d1 if tf == "1d" else h4)[-int(days * ht.TF_DAYS_INV[tf]):])
     monkeypatch.setattr(candle_store, "forget", lambda s, tf: forgot.append((s, tf)))
-    monkeypatch.setattr("services.tp_reachability.round_trip_cost_pct", lambda s: 0.1)
+    monkeypatch.setattr("services.trade_costs.round_trip_cost_pct", lambda s: 0.1)
     ht._STATE.clear(); ht._STATE.update({"status": "running", "days": 1000.0})
     ht._worker(1000.0, ["A/USDT"])
     st = ht._STATE
@@ -107,7 +107,7 @@ def test_young_coin_window_shrinks_in_20pct_steps(monkeypatch):
 
     monkeypatch.setattr(candle_store, "get", get)
     monkeypatch.setattr(candle_store, "forget", lambda s, tf: None)
-    monkeypatch.setattr("services.tp_reachability.round_trip_cost_pct", lambda s: 0.1)
+    monkeypatch.setattr("services.trade_costs.round_trip_cost_pct", lambda s: 0.1)
     ht._STATE.clear(); ht._STATE.update({"status": "running", "days": 3000.0})
     ht._worker(3000.0, ["A/USDT"])
     assert ("1d", 1920) in calls                       # 3000 → 2400 → 1920, а не сразу 1500

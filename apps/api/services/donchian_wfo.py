@@ -120,7 +120,7 @@ class SymbolData:
     одинакова во всех клетках с тем же каналом и выходом — считается один раз."""
 
     def __init__(self, sym: str, cs: list, tf: str, cost: float, keep_diag: bool = False):
-        from services.vol_trend_test import atr
+        from services.indicators import atr
 
         self.sym, self.tf, self.cs, self.cost = sym, tf, cs, float(cost)
         # (#donchian-probe-2026-12-17) разбор сделок (причина выхода, издержки,
@@ -185,7 +185,7 @@ class SymbolData:
     def indicators(self) -> dict:
         if self._ind is None:
             from services.donchian_portfolio import adx
-            from services.vol_trend_test import ema
+            from services.indicators import ema
 
             ind = {"close": self.c, "adx": adx(self.cs, E.ADX_N), "chop": E.chop(self.cs, E.CHOP_N)}
             for e in GRID["ema"]:
@@ -818,7 +818,7 @@ def _params_now(book) -> dict:
 
 
 def _worker(tf: str) -> None:
-    from services import candle_store, tp_reachability
+    from services import candle_store, trade_costs
 
     def progress(msg: str) -> None:
         with _LOCK:
@@ -828,7 +828,7 @@ def _worker(tf: str) -> None:
         groups = tt._groups()
         margin = max(1.0, 2 * E.TF_MS[tf] / DAY_MS)
         res = _run(tf, groups, lambda s: tt._load(s, tf, DAYS[tf]),
-                   lambda s: float(tp_reachability.round_trip_cost_pct(s)),
+                   lambda s: float(trade_costs.round_trip_cost_pct(s)),
                    int(time.time() * 1000), progress=progress,
                    forget=lambda s: candle_store.forget(s, tf),
                    load_wide=lambda s: tt._load(s, tf, DAYS[tf] + margin))

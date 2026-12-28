@@ -106,7 +106,7 @@ def verdict(result: dict) -> dict:
 
 
 def _worker(days: float, symbols: list[str]) -> None:
-    from services import candle_store, tp_reachability
+    from services import candle_store, trade_costs
     spec = H.SYSTEMS["donchian"]
     try:
         acc = {p: [] for p in [spec["primary"]] + spec["neighbors"]}
@@ -130,7 +130,7 @@ def _worker(days: float, symbols: list[str]) -> None:
                 errors[sym] = f"мало истории: {len(cs)} дневок"
                 continue
             spans[sym] = H._span(cs)
-            cost = float(tp_reachability.round_trip_cost_pct(sym))
+            cost = float(trade_costs.round_trip_cost_pct(sym))
             for p in acc:
                 acc[p] += H.symbol_trades("donchian", sym, cs, p, cost=cost, with_control=True)
             candle_store.forget(sym, "1d")

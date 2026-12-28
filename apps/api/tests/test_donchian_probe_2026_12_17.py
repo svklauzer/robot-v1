@@ -177,7 +177,7 @@ def test_probe_measures_fixed_cells_like_the_reference_cells():
 
 
 def test_probe_writes_nothing_into_books(monkeypatch):
-    from services import candle_store, tp_reachability
+    from services import candle_store, trade_costs
 
     data = _data()
 
@@ -188,7 +188,7 @@ def test_probe_writes_nothing_into_books(monkeypatch):
     monkeypatch.setattr(de.DonchianBook, "record_validation", no)
     monkeypatch.setattr(tt, "_groups", lambda: {"base": sorted(data), "ext": []})
     monkeypatch.setattr(tt, "_load", lambda s, tf, days: data[s])
-    monkeypatch.setattr(tp_reachability, "round_trip_cost_pct", lambda s: 0.1)
+    monkeypatch.setattr(trade_costs, "round_trip_cost_pct", lambda s: 0.1)
     monkeypatch.setattr(candle_store, "forget", lambda s, tf: None)
     cells = [f"n20.{AT05}.ema0.adx0.chop0"]
     rkey = P._rkey("1d", "long", cells)

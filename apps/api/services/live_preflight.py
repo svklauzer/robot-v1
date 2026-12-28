@@ -2,10 +2,15 @@
 
 Цель владельца: пуск live = выбрать биржу и переключить рубильники. Здесь по
 кнопке, только чтением, проверяется всё, что этому мешает или что стоит знать
-до первой реальной сделки: версия ccxt, ключи, доступ, режим счёта, капитал и
-размер сделки, спецификации рынков, ручная торговля владельца на символах
-робота, остатки прошлого live, позиции из paper, kill switch, гейты допуска —
-и какие рубильники осталось переключить.
+до первой реальной сделки: версия ccxt, ключи, доступ, режим счёта, конверт
+капитала, спецификации рынков, ручная торговля владельца на символах робота,
+остатки прошлого live, kill switch, блокеры конфигурации — и какие рубильники
+осталось переключить.
+
+(#bury-cascade-2026-12-28) Внутридневной каскад удалён: рубильники и рынки —
+Дончиана (DONCHIAN_EXECUTION_MODE, DONCHIAN_LIVE_ENABLED, книги в live,
+вселенная книг). Проверки сайзинга, гейтов допуска и позиций из paper каскада
+удалены вместе с ним; правило перехода книг — /donchian/live.
 
 Ничего не меняет ни в системе, ни на бирже. Приватные запросы идут только по
 вызову владельца, не в фоне.
@@ -43,20 +48,19 @@ class LivePreflight:
     # ── рубильники ─────────────────────────────────────────────────────────────
     @staticmethod
     def switches() -> list[dict[str, Any]]:
+        """Рубильники live Дончиана (#bury-cascade-2026-12-28)."""
         def row(key, required, ok):
             return {"key": key, "current": getattr(settings, key, None), "required": required, "ok": bool(ok)}
 
+        timeframes = [t for t in str(getattr(settings, "DONCHIAN_LIVE_TIMEFRAMES", "") or "").split(",") if t.strip()]
         return [
-            row("ACTIVE_EXCHANGE", "okx или htx", str(settings.active_exchange) in ("okx", "htx")),
-            row("ROBOT_MODE", "live", str(settings.ROBOT_MODE) != "paper"),
-            row("TRADING_MODE", "live_limited или live", settings.TRADING_MODE in ("live", "live_limited")),
-            row("ENABLE_LIVE_ORDERS", True, bool(settings.ENABLE_LIVE_ORDERS)),
-            row("LIVE_EXECUTION_MODE", "live", str(getattr(settings, "LIVE_EXECUTION_MODE", "")).lower() == "live"),
+            row("ACTIVE_EXCHANGE", "okx — live Дончиана сделан и проверен только для OKX",
+                str(settings.active_exchange) == "okx"),
+            row("DONCHIAN_EXECUTION_MODE", "live",
+                str(getattr(settings, "DONCHIAN_EXECUTION_MODE", "")).lower() == "live"),
+            row("DONCHIAN_LIVE_ENABLED", True, bool(getattr(settings, "DONCHIAN_LIVE_ENABLED", False))),
+            row("DONCHIAN_LIVE_TIMEFRAMES", "хотя бы одна книга", bool(timeframes)),
             row("ENABLE_FUTURES", True, bool(getattr(settings, "ENABLE_FUTURES", False))),
-            row("ENABLE_FUTURES_EXECUTION", True, bool(getattr(settings, "ENABLE_FUTURES_EXECUTION", False))),
-            row("LIVE_EXCHANGE_STOP_ENABLED", True, bool(getattr(settings, "LIVE_EXCHANGE_STOP_ENABLED", True))),
-            row("EXCHANGE_RECONCILIATION_ENABLED", True,
-                bool(getattr(settings, "EXCHANGE_RECONCILIATION_ENABLED", True))),
         ]
 
     # ── проверка ───────────────────────────────────────────────────────────────
@@ -67,20 +71,14 @@ class LivePreflight:
 
         self._check_ccxt()
         self._check_keys(exchange)
-
-        free = self._check_balance()
+        self._check_balance()
         account = self._check_account_mode(client)
-        robot_trades, paper_trades = self._book(db, bot)
-        self._check_capital(db, bot, free)
         self._check_capital_envelopes()
-        universe = sorted({_swap_symbol(s) for s in settings.symbols_for(exchange)})
+        universe = self._universe()
         self._check_markets(client, universe)
-        self._check_exchange_activity(client, universe, robot_trades)
-        self._check_paper_positions(paper_trades)
-        self._check_absolute_thresholds(db, bot, free)
-        self._check_risk_fits_the_daily_limit(db, bot, free)
+        self._check_exchange_activity(client, universe, self._robot_live_symbols())
         self._check_kill_switch(bot)
-        self._check_gates(db)
+        self._check_production_blockers()
 
         switches = self.switches()
         to_flip = [s for s in switches if not s["ok"]]
@@ -90,7 +88,7 @@ class LivePreflight:
             "exchange": exchange,
             # Готовность счёта и системы; рубильники — отдельным списком.
             "ready": not failed,
-            "live_now": self.executor.effective_mode() == "live",
+            "live_now": self._donchian_live_now(),
             "account": account,
             "checks": self.checks,
             "switches": switches,
@@ -99,24 +97,50 @@ class LivePreflight:
                         for status in (OK, INFO, WARN, FAIL)},
         }
 
+    @staticmethod
+    def _universe() -> list[str]:
+        """Своп-символы книг Дончиана (основная и расширенная группы)."""
+        from services.donchian_engine import _symbols
+
+        return sorted({_swap_symbol(s) for s in _symbols()})
+
+    @staticmethod
+    def _robot_live_symbols() -> set[str]:
+        """Своп-символы live-позиций Дончиана: их позиции и стопы на бирже — робота."""
+        try:
+            from services.donchian_live import _book_states
+
+            return {_swap_symbol(sym) for st in _book_states() for sym, p in st["positions"].items()
+                    if str(p.get("mode")) == "live"}
+        except Exception:  # noqa: BLE001
+            return set()
+
+    @staticmethod
+    def _donchian_live_now() -> bool:
+        try:
+            from services import donchian_engine as de
+            from services import donchian_live as dl
+
+            return any(dl.effective_mode(de.get_book(tf))[0] == "live" for tf in de.active_timeframes())
+        except Exception:  # noqa: BLE001
+            return False
+
     def _check_capital_envelopes(self) -> None:
-        """(#money-envelopes-2026-12-28) Доли контуров с реальными деньгами — не
-        больше 100% капитала: направленным в live должно найтись место рядом с
-        Дончианом и live-хеджами. Иначе их входы в live будут отклоняться до ордера."""
+        """(#money-envelopes-2026-12-28) Доля Дончиана — не больше 100% капитала."""
         try:
             from services import capital_envelopes as env
 
-            plan = env.money_plan(asking=env.DIRECTIONAL)
+            plan = env.money_plan(asking=env.DONCHIAN)
         except Exception as exc:  # noqa: BLE001
-            self._add("capital_envelopes", FAIL, "Конверты капитала", f"не посчитаны: {exc}")
+            self._add("capital_envelopes", FAIL, "Конверт капитала", f"не посчитан: {exc}")
             return
-        blocked = plan["blocked"].get(env.DIRECTIONAL)
+        blocked = plan["blocked"].get(env.DONCHIAN)
         if blocked:
-            self._add("capital_envelopes", FAIL, "Конверты капитала", blocked, plan=plan)
+            self._add("capital_envelopes", FAIL, "Конверт капитала", blocked, plan=plan)
             return
         parts = ", ".join(f"{r['label']} {r['share_pct']:g}%" for r in plan["rows"])
-        self._add("capital_envelopes", OK, "Конверты капитала",
-                  f"в деньгах вместе с направленными: {parts}; запас {plan['reserve_pct']:g}%", plan=plan)
+        self._add("capital_envelopes", OK, "Конверт капитала",
+                  f"в деньгах: {parts}; запас {plan['reserve_pct']:g}%", plan=plan)
 
     def _check_ccxt(self) -> None:
         try:
@@ -188,216 +212,6 @@ class LivePreflight:
                       info=state.get("info"))
         return {"hedged": state.get("hedged"), "blocker": state.get("blocker"), "info": state.get("info")}
 
-    def _book(self, db, bot) -> tuple[list, list]:
-        from models.signal import Signal
-
-        query = db.query(Signal).filter(Signal.status.in_(("opened", "tp1", "breakeven")))
-        if bot is not None:
-            query = query.filter(Signal.bot_id == bot.id)
-        live, paper = [], []
-        for signal in query.all():
-            mode = ((signal.plan_json or {}).get("execution") or {}).get("mode")
-            (live if mode == "live" else paper).append(signal)
-        return live, paper
-
-    def _check_capital(self, db, bot, free: float | None) -> None:
-        if free is None:
-            self._add("capital", FAIL, "Капитал робота", "свободный баланс не прочитан")
-            return
-        robot_margin = 0.0
-        if bot is not None:
-            from services.exposure_guard import ExposureGuard
-
-            robot_margin = ExposureGuard().live_position_margin(db, bot.id)
-        capital = free + robot_margin
-        leverage = self.executor._leverage_value(getattr(settings, "FUTURES_LEVERAGE", 1))
-        max_margin = capital * max(0.0, min(float(getattr(settings, "MAX_POSITION_MARGIN_PCT", 0.2)), 1.0))
-        # (#sizing-scales-with-equity-2026-09-19) Потолок ордера спрашиваем у
-        # конфига с капиталом и плечом: когда он задан долей экспозиции, цифра
-        # в preflight обязана быть той же, что получит сайзинг.
-        cap = float(settings.max_order_notional(capital, leverage) or 0.0)
-        max_notional = max_margin * float(leverage)
-        if cap > 0:
-            max_notional = min(max_notional, cap)
-        data = {
-            "free_usdt": round(free, 2), "robot_live_margin_usdt": round(robot_margin, 2),
-            "capital_usdt": round(capital, 2), "leverage": leverage,
-            "risk_per_trade_usdt": round(capital * float(getattr(settings, "RISK_PER_TRADE_PCT", 0.4)) / 100, 2),
-            "max_position_margin_usdt": round(max_margin, 2), "max_order_notional_usdt": round(max_notional, 2),
-            "order_cap_usdt": round(cap, 2),
-            "order_cap_scales_with_equity": float(
-                getattr(settings, "LIVE_MAX_ORDER_NOTIONAL_PCT", 0.0) or 0.0) > 0,
-            "accounts": self.executor.execution_accounts(),
-        }
-        detail = (f"капитал {data['capital_usdt']} USDT = свободно {data['free_usdt']} + маржа позиций "
-                  f"робота {data['robot_live_margin_usdt']}; плечо {leverage}×, риск на сделку "
-                  f"{data['risk_per_trade_usdt']}, позиция до {data['max_order_notional_usdt']} USDT. "
-                  f"Маржа ручных позиций и ордеров уже вычтена биржей")
-        if capital <= 0:
-            self._add("capital", FAIL, "Капитал робота", detail, **data)
-        elif cap > 0 and max_notional < cap * 0.2:
-            self._add("capital", WARN, "Капитал робота",
-                      detail + " — позиции будут заметно меньше, чем в paper", **data)
-        else:
-            self._add("capital", OK, "Капитал робота", detail, **data)
-
-    # Пороги, заданные суммой в USDT, и БАЗА, с которой каждый сравним.
-    # Первая версия этой проверки мерила все шесть долей от одного номинала и
-    # врала трижды: потолок размера сделки сравнивался сам с собой (всегда
-    # 100%), адаптивные пороги TP1/TP2 попадали в «великоваты», хотя гейт
-    # берёт min(сумма, 1% маржи) и смягчает их сам, а толеранс символа — это
-    # сумма за окно наблюдения, а не прибыль одной сделки.
-    #   notional  — порог на прибыль ОДНОЙ сделки: сравним с её номиналом;
-    #   exposure  — потолок размера: сравним с капиталом × плечо;
-    #   adaptive  — сумма, которую гейт смягчает сам; показываем, не ругаем.
-    ABSOLUTE_THRESHOLDS: tuple[tuple[str, str, str, str | None], ...] = (
-        ("ANTI_DRAIN_MIN_EDGE_AFTER_COSTS_USDT", "запас экономики сделки",
-         "notional", "ANTI_DRAIN_MIN_EDGE_AFTER_COSTS_PCT"),
-        ("MIN_PROTECTIVE_NET_USDT", "порог защитного выхода", "notional", None),
-        ("LIVE_MAX_ORDER_NOTIONAL_USDT", "потолок размера сделки",
-         "exposure", "LIVE_MAX_ORDER_NOTIONAL_PCT"),
-        ("MIN_NET_PNL_TP2_USDT", "минимальная прибыль на TP2", "adaptive", None),
-        ("MIN_NET_PNL_TP1_USDT", "минимальная прибыль на TP1", "adaptive", None),
-        ("SYMBOL_PERF_WEAK_PNL_TOLERANCE_USDT", "толеранс символа около нуля",
-         "window_pnl", None),
-    )
-    # Выше этой доли номинала порог на прибыль сделки перестаёт быть страховкой
-    # и начинает управлять отбором.
-    THRESHOLD_WARN_SHARE_PCT = 0.5
-    # Потолок размера, съедающий больше этой доли экспозиции, означает, что
-    # система торгует малой частью счёта, и об этом стоит знать.
-    ORDER_CAP_WARN_SHARE_PCT = 50.0
-
-    def _check_absolute_thresholds(self, db, bot, free: float | None) -> None:
-        """Насколько пороги-суммы соответствуют размеру сделки на этом счёте.
-
-        (#sizing-scales-with-equity-2026-09-19) Живёт в preflight намеренно:
-        именно при смене капитала эти суммы и расходятся с реальностью, а
-        заметно это становится уже по пустой ленте решений.
-        """
-        capital = self._capital_usdt(db, bot, free)
-        if not capital:
-            self._add("absolute_thresholds", INFO, "Пороги-суммы",
-                      "капитал неизвестен — сравнить не с чем")
-            return
-
-        leverage = self.executor._leverage_value(getattr(settings, "FUTURES_LEVERAGE", 1))
-        exposure = capital * float(leverage)
-        margin_share = max(0.0, min(float(getattr(settings, "MAX_POSITION_MARGIN_PCT", 0.2)), 1.0))
-        order_cap = float(settings.max_order_notional(capital, leverage) or 0.0)
-        # Размер сделки — это МИНИМУМ из потолков, а не сам потолок ордера.
-        # Риск-сайзинг сюда не входит: он зависит от дистанции стопа конкретной
-        # сделки, и без неё его не посчитать.
-        notional = min(x for x in (exposure, capital * margin_share * float(leverage),
-                                   order_cap or exposure) if x > 0)
-
-        if notional < 1.0:
-            self._add("absolute_thresholds", WARN, "Пороги-суммы",
-                      f"капитал {round(capital, 2)} USDT — сделка такого размера "
-                      f"({round(notional, 4)} USDT) не состоится ни при каких порогах; "
-                      f"сравнивать их с ней бессмысленно",
-                      thresholds=[], heavy=[], notional_usdt=round(notional, 4))
-            return
-
-        rows, heavy = [], []
-        for key, title, base, replacement in self.ABSOLUTE_THRESHOLDS:
-            value = float(getattr(settings, key, 0.0) or 0.0)
-            if value <= 0:
-                continue
-            reference = {"notional": notional, "exposure": exposure,
-                         "adaptive": notional, "window_pnl": notional}[base]
-            share = round(value / reference * 100, 4) if reference else None
-            replaced = bool(replacement and float(getattr(settings, replacement, 0.0) or 0.0) > 0)
-            row = {"key": key, "title": title, "usdt": value, "base": base,
-                   "share_pct": share, "scaled_by": replacement, "scaling_on": replaced}
-            if base == "adaptive":
-                # Гейт берёт min(сумма, 1% маржи) — на малом счёте порог
-                # опускается сам, и претензии к сумме нет.
-                row["effective_usdt"] = round(min(value, notional / float(leverage) * 0.01), 4)
-            rows.append(row)
-            if replaced or base == "adaptive":
-                continue
-            if base == "notional" and share is not None and share > self.THRESHOLD_WARN_SHARE_PCT:
-                heavy.append(row)
-            elif base == "exposure" and share is not None and share < self.ORDER_CAP_WARN_SHARE_PCT:
-                heavy.append(row)
-
-        detail = (f"капитал {round(capital, 2)}, плечо {leverage}×, экспозиция "
-                  f"{round(exposure, 2)}; сделка до {round(notional, 2)} USDT")
-        if heavy:
-            names = ", ".join(f"{r['key']} ({r['share_pct']:.2f}% {'экспозиции' if r['base'] == 'exposure' else 'номинала'})"
-                              for r in heavy)
-            self._add("absolute_thresholds", WARN, "Пороги-суммы",
-                      f"{detail}. Не по размеру этого счёта: {names} — "
-                      f"калибровались под другой; у части есть замена долей",
-                      thresholds=rows, heavy=[r["key"] for r in heavy],
-                      notional_usdt=round(notional, 2), exposure_usdt=round(exposure, 2))
-        else:
-            self._add("absolute_thresholds", OK, "Пороги-суммы", detail,
-                      thresholds=rows, heavy=[],
-                      notional_usdt=round(notional, 2), exposure_usdt=round(exposure, 2))
-
-    # Меньше трёх стопов до дневного лимита — робот останавливается раньше,
-    # чем серия успевает отработать, и настройки просто не работают вместе.
-    MIN_STOPS_BEFORE_DAILY_LIMIT = 3.0
-
-    def _check_risk_fits_the_daily_limit(self, db, bot, free: float | None) -> None:
-        """Сходятся ли риск на сделку и дневной лимит убытка.
-
-        (#any-deposit-any-leverage-2026-09-20) Обе настройки — доли капитала, и
-        по отдельности каждая выглядит разумной. Вместе они задают, сколько
-        стопов подряд робот переживёт за день, и это число нигде не
-        показывалось: при риске 1.5% и лимите 3% их ровно два.
-        """
-        capital = self._capital_usdt(db, bot, free)
-        risk_pct = float(getattr(settings, "RISK_PER_TRADE_PCT", 0.0) or 0.0)
-        daily_pct = float(getattr(settings, "MAX_DAILY_LOSS_PCT", 0.0) or 0.0)
-        if not capital or risk_pct <= 0 or daily_pct <= 0:
-            self._add("risk_vs_daily_limit", INFO, "Риск против дневного лимита",
-                      "одна из настроек выключена — сравнивать нечего")
-            return
-
-        stops = daily_pct / risk_pct
-        leverage = self.executor._leverage_value(getattr(settings, "FUTURES_LEVERAGE", 1))
-        # Сколько экспозиции робот реально займёт: размер сделки от риска,
-        # умноженный на предел одновременных позиций.
-        positions = int(getattr(settings, "ANTI_DRAIN_MAX_OPEN_POSITIONS", 5) or 5)
-        typical_stop_pct = 1.5
-        by_risk = capital * risk_pct / 100.0 / (typical_stop_pct / 100.0)
-        size = min(by_risk,
-                   capital * float(getattr(settings, "MAX_POSITION_MARGIN_PCT", 0.13)) * leverage,
-                   float(settings.max_order_notional(capital, leverage) or by_risk) or by_risk)
-        exposure = capital * leverage
-        used_pct = round(size * positions / exposure * 100, 1) if exposure else None
-
-        data = {"stops_before_daily_limit": round(stops, 1),
-                "risk_per_trade_pct": risk_pct, "max_daily_loss_pct": daily_pct,
-                "typical_trade_usdt": round(size, 2),
-                "exposure_usdt": round(exposure, 2),
-                "exposure_used_pct": used_pct,
-                # Плечо, которое система использует ПО ФАКТУ: заданное 10× при
-                # 13% занятой экспозиции — это 1.3×, и ощущение масштаба ложное.
-                "effective_leverage": round(size * positions / capital, 2) if capital else None}
-        detail = (f"риск {risk_pct}% против лимита {daily_pct}% — {stops:.1f} стопов подряд; "
-                  f"сделка ~{size:.0f} USDT, {positions} позиций занимают {used_pct}% "
-                  f"экспозиции {exposure:.0f} (фактическое плечо {data['effective_leverage']}×)")
-        if stops < self.MIN_STOPS_BEFORE_DAILY_LIMIT:
-            self._add("risk_vs_daily_limit", WARN, "Риск против дневного лимита",
-                      f"{detail}. Робот остановится раньше, чем серия отработает: "
-                      f"поднимать риск без дневного лимита бессмысленно", **data)
-        else:
-            self._add("risk_vs_daily_limit", OK, "Риск против дневного лимита", detail, **data)
-
-    def _capital_usdt(self, db, bot, free: float | None) -> float:
-        if free is None:
-            return 0.0
-        robot_margin = 0.0
-        if bot is not None:
-            from services.exposure_guard import ExposureGuard
-
-            robot_margin = ExposureGuard().live_position_margin(db, bot.id)
-        return float(free) + float(robot_margin)
-
     def _check_markets(self, client, universe: list[str]) -> None:
         getter = getattr(client, "contract_size", None)
         unknown = []
@@ -414,18 +228,15 @@ class LivePreflight:
         else:
             self._add("markets", OK, "Рынки свопов", f"{len(universe)} символов, размер контракта известен")
 
-    def _check_exchange_activity(self, client, universe: list[str], robot_trades: list) -> None:
+    def _check_exchange_activity(self, client, universe: list[str], robot_symbols: set[str]) -> None:
         from services.robot_orders import is_robot_order
 
         robot_margin = None
         try:
-            robot_margin = self.executor.resolve_margin_mode(getattr(settings, "TREND_MARGIN_MODE", None))
+            robot_margin = self.executor.resolve_margin_mode(getattr(settings, "DONCHIAN_MARGIN_MODE", None))
         except ValueError:
             pass
-        robot_symbols = set()
-        for signal in robot_trades:
-            route = route_from_payload(signal.plan_json, signal.symbol, signal.side)
-            robot_symbols.add(route.exchange_symbol)
+        robot_symbols = set(robot_symbols or ())
 
         manual_orders, robot_leftovers, mixing, separate = [], [], [], []
         try:
@@ -486,15 +297,6 @@ class LivePreflight:
         if not (mixing or separate or manual_orders or robot_leftovers):
             self._add("exchange_activity", OK, "Символы робота на бирже", "чужих позиций и ордеров нет")
 
-    def _check_paper_positions(self, paper_trades: list) -> None:
-        if not paper_trades:
-            self._add("paper_positions", OK, "Позиции из paper", "открытых нет")
-            return
-        self._add("paper_positions", WARN, "Позиции из paper",
-                  f"{len(paper_trades)} открыто до live — после включения они закроются только в учёте, "
-                  f"без ордеров на бирже (#{', #'.join(str(s.id) for s in paper_trades[:20])}); чище "
-                  f"включать live, когда их нет", signal_ids=[s.id for s in paper_trades])
-
     def _check_kill_switch(self, bot) -> None:
         config = dict(getattr(bot, "config_json", None) or {}) if bot is not None else {}
         if config.get("kill_switch_enabled"):
@@ -502,23 +304,7 @@ class LivePreflight:
         else:
             self._add("kill_switch", OK, "Kill switch", "выключен")
 
-    def _check_gates(self, db) -> None:
-        try:
-            from services.validation_gates import ValidationGateService
-
-            state = ValidationGateService().evaluate(db)
-            blockers = list(state.get("blockers") or [])
-        except Exception as exc:  # noqa: BLE001
-            self._add("validation_gates", WARN, "Гейты допуска", f"не посчитаны: {type(exc).__name__}: {exc}")
-            blockers = []
-        else:
-            if blockers:
-                self._add("validation_gates", FAIL, "Гейты допуска",
-                          "в live цикл не откроет ни одной сделки, пока не пройдены: " + "; ".join(blockers),
-                          blockers=blockers)
-            else:
-                self._add("validation_gates", OK, "Гейты допуска", "пройдены")
-
+    def _check_production_blockers(self) -> None:
         production = list(settings.production_blockers()) if hasattr(settings, "production_blockers") else []
         if production:
             self._add("production_blockers", FAIL, "Блокеры конфигурации", "; ".join(production),

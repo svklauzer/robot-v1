@@ -70,3 +70,11 @@ __pycache__/
 *.bak-*
 project_structure.txt
 ui-snapshot-20261205-1623.zip
+
+# (#bury-cascade-2026-12-28) Выгрузки владельца в корне репозитория — данные,
+# не код: папки donchian-*.ps1 и ui-snapshot.ps1, экспорт сигналов каскада.
+# Один `git add .` унёс бы в историю десятки мегабайт.
+/donchian-*/
+/ui-snapshot-*
+/signals.json
+/analytics_24h/

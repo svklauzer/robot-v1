@@ -340,7 +340,7 @@ def params_bars_needed(p: dict) -> int:
 
 
 def params_indicators(bars: list, p: dict) -> dict:
-    from services.vol_trend_test import ema
+    from services.indicators import ema
 
     closes = [float(b[4]) for b in bars]
     ind: dict = {"close": closes}
@@ -410,7 +410,7 @@ def _stop_bar_ms(tf: str) -> int:
 
 def _atr(bars: list, n: int) -> float | None:
     """ATR по Уайлдеру на последнем баре (тот же расчёт, что в бэктесте)."""
-    from services.vol_trend_test import atr
+    from services.indicators import atr
 
     a = atr(bars, n)
     return a[-1] if a else None
@@ -451,7 +451,7 @@ def variant_bars_needed(variant: str) -> int:
 
 def variant_indicators(bars: list, variant: str) -> dict:
     if variant == "ema200":
-        from services.vol_trend_test import ema
+        from services.indicators import ema
 
         closes = [float(b[4]) for b in bars]
         return {"close": closes, "ema200": ema(closes, 200)}
@@ -460,7 +460,7 @@ def variant_indicators(bars: list, variant: str) -> dict:
 
         return {"adx": adx(bars, 14)}
     if variant == "costcap":
-        from services.vol_trend_test import atr
+        from services.indicators import atr
 
         return {"atr": atr(bars, int(rule_params()["atr_n"])), "close": [float(b[4]) for b in bars]}
     return {}
@@ -733,9 +733,9 @@ class DonchianBook:
 
     @staticmethod
     def _cost_pct(symbol: str) -> float:
-        from services import tp_reachability
+        from services import trade_costs
 
-        return float(tp_reachability.round_trip_cost_pct(symbol))
+        return float(trade_costs.round_trip_cost_pct(symbol))
 
     def _pause_ms(self) -> int:
         """Пауза символа без данных: 6 ч у дневки, у младших ТФ короче."""

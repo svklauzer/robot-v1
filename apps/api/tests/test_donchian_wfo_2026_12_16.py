@@ -92,7 +92,7 @@ def test_fast_channels_and_signals_are_the_reference_ones():
 
 @pytest.mark.parametrize("exit_kind", ["channel", "trail2", "trail3"])
 def test_channel_and_k_atr_trailing_follow_the_tf_test_mechanics(exit_kind):
-    from services.vol_trend_test import atr
+    from services.indicators import atr
 
     cs = _walk(600, 11)
     D = W.SymbolData("X", cs, "1d", 0.12)
@@ -348,14 +348,14 @@ def cfg(monkeypatch):
 
 
 def test_run_writes_each_side_into_the_book_and_the_paper_book_trades_it(cfg):
-    from services import candle_store, tp_reachability
+    from services import candle_store, trade_costs
 
     syms = [f"S{i:02d}/USDT" for i in range(11)]
     cfg.setattr(settings, "DONCHIAN_SYMBOLS", ",".join(syms), raising=False)
     cfg.setattr(settings, "DONCHIAN_EXTRA_SYMBOLS", "Z/USDT", raising=False)
     start = (int(time.time() * 1000) // H4 - 1300) * H4
     cfg.setattr(tt, "_load", lambda sym, tf, days: _walk(1300, sum(map(ord, sym)), step=H4, start=start))
-    cfg.setattr(tp_reachability, "round_trip_cost_pct", lambda s: 0.1)
+    cfg.setattr(trade_costs, "round_trip_cost_pct", lambda s: 0.1)
     cfg.setattr(candle_store, "forget", lambda s, tf: None)
     W._RESULTS.clear()
     W._STATE.clear()

@@ -177,12 +177,12 @@ def test_holding_time_and_funding_are_counted_in_bars_of_the_timeframe():
 
 
 def test_test_run_writes_verdicts_per_group_and_variant_into_the_book(cfg, monkeypatch):
-    from services import tp_reachability
+    from services import trade_costs
 
     monkeypatch.setattr(settings, "DONCHIAN_SYMBOLS", "A/USDT,B/USDT", raising=False)
     monkeypatch.setattr(settings, "DONCHIAN_EXTRA_SYMBOLS", "C/USDT", raising=False)
     monkeypatch.setattr(tt, "_load", lambda sym, tf, days: _walk(400, sum(map(ord, sym)), step=de.TF_MS[tf]))
-    monkeypatch.setattr(tp_reachability, "round_trip_cost_pct", lambda s: 0.1)
+    monkeypatch.setattr(trade_costs, "round_trip_cost_pct", lambda s: 0.1)
     tt._RESULTS.clear()
     tt._STATE.clear()
     tt._STATE.update({"status": "running", "tf": "4h"})

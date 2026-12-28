@@ -101,17 +101,13 @@ export default function HealthPage() {
   useVisiblePolling(loadAll, 5000);
   useVisiblePolling(loadEgress, 60000, {}, [egressHours]);
 
-  const bot = health?.bot;
   const market = readiness?.market_connectivity || health?.market;
-  const exchangeReconciliation = readiness?.exchange_reconciliation || health?.exchange_reconciliation || {};
   const loops = health?.loops;
   const delivery = readiness?.telegram_delivery || health?.telegram_delivery || {};
   // /system/readiness is the product go-live source of truth: it includes
   // profit and Telegram SLA gates that /system/health may not treat as blockers.
   const production = readiness || health?.production_readiness || {};
   const liveSafety = readiness?.live_safety || health?.live_safety || {};
-  const mlOutcomes = readiness?.ml_outcomes || health?.ml_outcomes || {};
-  const fundingArb = readiness?.funding_arb || health?.funding_arb || {};
   const blockers = readiness?.blockers || health?.production_readiness?.blockers || [];
   // (#readiness-status-2026-09-07) /system/readiness возвращает ДВА списка:
   // жёсткие `blockers` и мягкие `warnings` (провалы гейтов валидации, сбои
@@ -179,23 +175,24 @@ export default function HealthPage() {
 
       <section className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-6">
         <HealthCard icon={<Database size={18} />} title="API" value={health?.api?.ok ? "online" : "offline"} status={health?.api?.ok ? "good" : "bad"} subtitle={`${health?.api?.env || "-"} / ${health?.api?.mode || "-"}`} />
-        <HealthCard icon={<Bot size={18} />} title="Робот" value={bot?.status || "-"} status={bot?.status === "running" ? "good" : "warn"} subtitle={bot?.mode || "-"} />
+        {/* (#bury-cascade-2026-12-28) торгует цикл книг Дончиана; статус бота
+            (running/stopped) управлял удалённым каскадом */}
+        <HealthCard
+          icon={<Bot size={18} />}
+          title="Книги Дончиана"
+          value={loops?.donchian_loop?.task_created && !loops?.donchian_loop?.task_done ? "running" : "stopped"}
+          status={loops?.donchian_loop?.task_created && !loops?.donchian_loop?.task_done ? "good" : "bad"}
+          subtitle={loops?.donchian_loop?.timeframes || "-"}
+        />
         <HealthCard icon={<Wifi size={18} />} title="Рынок" value={market?.ok ? "online" : "offline"} status={market?.ok ? "good" : "bad"} subtitle={`${market?.source || "-"} / ${formatNumber(market?.last)}`} />
-        {/* (#okx-satellite-2026-09-02) Какая биржа торгует сейчас + не осталось
-            ли чего-то открытого на другой (см. exchange_switch_guard).
-            Подстановка «htx» при отсутствии поля убрана: торгует OKX, то есть
-            умолчание давало прямо неверный ответ на вопрос, ради которого
-            карточка и стоит. */}
+        {/* (#okx-satellite-2026-09-02) Какая биржа торгует сейчас. Подстановка
+            «htx» при отсутствии поля убрана: неизвестная биржа — прочерк. */}
         <HealthCard
           icon={<Radio size={18} />}
           title="Биржа"
           value={health?.active_exchange ? String(health.active_exchange).toUpperCase() : "—"}
-          status={health?.exchange_switch?.safe === false ? "bad" : "good"}
-          subtitle={
-            health?.exchange_switch?.safe === false
-              ? `${health.exchange_switch.inactive_exchange}: открыты ордера робота!`
-              : "переключение только вручную"
-          }
+          status="good"
+          subtitle="переключение только вручную"
         />
         <HealthCard
           icon={<ShieldCheck size={18} />}
@@ -209,14 +206,13 @@ export default function HealthPage() {
 
       <section className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-6">
         <Panel title="Фоновые циклы">
-          <LoopRow title="Торговый цикл" enabled={loops?.robot_loop?.enabled} created={loops?.robot_loop?.task_created} done={loops?.robot_loop?.task_done} />
+          {/* (#bury-cascade-2026-12-28) торговый цикл — книги Дончиана */}
+          <LoopRow title="Книги Дончиана" enabled={loops?.donchian_loop?.enabled} created={loops?.donchian_loop?.task_created} done={loops?.donchian_loop?.task_done} />
           <LoopRow title="Цикл подписок" enabled={loops?.subscription_loop?.enabled} created={loops?.subscription_loop?.task_created} done={loops?.subscription_loop?.task_done} />
           <LoopRow title="Доставка Telegram" enabled={loops?.telegram_delivery_loop?.enabled} created={loops?.telegram_delivery_loop?.task_created} done={loops?.telegram_delivery_loop?.task_done} />
           <LoopRow title="Сверка платежей" enabled={loops?.payment_reconciliation_loop?.enabled} created={loops?.payment_reconciliation_loop?.task_created} done={loops?.payment_reconciliation_loop?.task_done} />
-          <LoopRow title="Цикл funding-арбитража" enabled={loops?.funding_arb_loop?.enabled} created={loops?.funding_arb_loop?.task_created} done={loops?.funding_arb_loop?.task_done} />
-          {/* (#okx-funding-2026-09-12) Наблюдение ставок HTX/OKX — только чтение,
-              идёт и при выключенном арбитраже: без него экономику не по чему считать. */}
-          <LoopRow title="Наблюдение ставок (HTX/OKX)" enabled={loops?.funding_observe_loop?.enabled} created={loops?.funding_observe_loop?.task_created} done={loops?.funding_observe_loop?.task_done} />
+          <LoopRow title="Замер исходящей сети" enabled={loops?.egress_monitor_loop?.enabled} created={loops?.egress_monitor_loop?.task_created} done={loops?.egress_monitor_loop?.task_done} />
+          <LoopRow title="Память процесса" enabled={loops?.memory_log_loop?.enabled} created={loops?.memory_log_loop?.task_created} done={loops?.memory_log_loop?.task_done} />
         </Panel>
 
         <Panel title="Безопасность live">
@@ -238,16 +234,6 @@ export default function HealthPage() {
           />
           {liveSafety?.kill_switch_reason && <InfoRow label="Причина" value={liveSafety.kill_switch_reason} danger={liveSafety?.kill_switch_enabled} />}
           {killSwitchSmoke && <InfoRow label="Проверка" value={killSwitchSmoke?.status === "ok" ? "passed dry-run" : (killSwitchSmoke?.error || "failed")} danger={killSwitchSmoke?.status !== "ok"} />}
-        </Panel>
-
-        <Panel title="Исходы для ML">
-          <InfoRow label="Статус" value={mlOutcomes?.freshness_status || mlOutcomes?.status || "unknown"} danger={Boolean(mlOutcomes?.stale) || !["ok", "empty"].includes(mlOutcomes?.status)} />
-          <InfoRow label="Строк" value={mlOutcomes?.total ?? 0} />
-          <InfoRow label="Последняя запись" value={formatDate(mlOutcomes?.latest_logged_at)} danger={Boolean(mlOutcomes?.stale)} />
-          <InfoRow label="Возраст" value={mlOutcomes?.latest_age_hours == null ? "-" : `${mlOutcomes.latest_age_hours}h / ${mlOutcomes.latest_age_days ?? "-"}d`} danger={Boolean(mlOutcomes?.stale)} />
-          <InfoRow label="Устаревает через" value={`${mlOutcomes?.stale_after_hours ?? 72}h`} />
-          <InfoRow label="Ошибки разбора" value={mlOutcomes?.parse_errors ?? 0} danger={(mlOutcomes?.parse_errors ?? 0) > 0} />
-          <InfoRow label="Источник" value={shortPath(mlOutcomes?.source_path)} />
         </Panel>
 
         <Panel title="Telegram delivery 24h">
@@ -293,32 +279,6 @@ export default function HealthPage() {
           <div className="pt-2 text-xs text-emerald-100/60">{(health?.universe?.symbols || []).join(", ") || "-"}</div>
         </Panel>
 
-        <Panel title="Funding-арбитраж HTX">
-          <InfoRow label="Статус" value={fundingArb?.enabled ? "enabled" : "disabled"} danger={!fundingArb?.enabled} />
-          <InfoRow label="Символы" value={(fundingArb?.symbols || []).join(", ") || "-"} />
-          <InfoRow label="Открытые хеджи" value={fundingArb?.open_positions ?? 0} danger={(fundingArb?.open_positions ?? 0) > 0} />
-          <InfoRow label="Closed hedges" value={fundingArb?.closed_positions ?? 0} />
-          {/* (#funding-periodic-accrual-2026-08-03) Тот же разрез, что и на
-              странице Funding Arb. Пока measured_trades = 0, эта цифра посчитана
-              по ставке ВХОДА и завышена на 0.25–0.60 на сделку — показывать её
-              здесь без пометки значит повторять ту же ошибку в другом месте. */}
-          <InfoRow
-            label="Реализованный итог"
-            value={
-              (fundingArb?.measured_trades ?? 0) > 0
-                ? `${fundingArb?.realized_pnl ?? 0} USDT`
-                : `${fundingArb?.realized_pnl ?? 0} USDT (оценка)`
-            }
-            danger={(fundingArb?.realized_pnl ?? 0) < 0 || (fundingArb?.measured_trades ?? 0) === 0}
-          />
-          <InfoRow
-            label="Измерено сделок"
-            value={`${fundingArb?.measured_trades ?? 0} из ${fundingArb?.closed_positions ?? 0}`}
-            danger={(fundingArb?.measured_trades ?? 0) === 0}
-          />
-          <InfoRow label="Latest scans" value={(fundingArb?.latest_opportunities || []).length} />
-        </Panel>
-
         <Panel title="Market connectivity">
           <InfoRow label="Статус" value={market?.ok ? "ok" : "blocked"} danger={!market?.ok} />
           <InfoRow label="Символ" value={market?.symbol || "-"} />
@@ -332,28 +292,6 @@ export default function HealthPage() {
           {market?.error && <InfoRow label="Error" value={market.error} danger />}
         </Panel>
 
-        <Panel title="Exchange reconciliation">
-          <InfoRow label="Статус" value={exchangeReconciliation?.status || "unknown"} danger={!exchangeReconciliation?.ok && exchangeReconciliation?.status !== "disabled"} />
-          <InfoRow label="Enabled" value={String(Boolean(exchangeReconciliation?.enabled))} danger={Boolean(exchangeReconciliation?.live_enabled) && !exchangeReconciliation?.enabled} />
-          {/* (#exchange-reconciliation-2026-09-16) Сверка только live, только
-              чтение и только объекты робота: ручные ордера и позиции владельца
-              не в счёт. Кеш фонового цикла — страница биржу не дёргает. */}
-          <InfoRow label="Проверено" value={exchangeReconciliation?.checked_at ? formatDate(exchangeReconciliation.checked_at) : "—"} />
-          <InfoRow label="Позиций робота в live" value={exchangeReconciliation?.counts?.robot_live_positions ?? 0} />
-          <InfoRow label="Стопов робота на бирже" value={exchangeReconciliation?.counts?.robot_stops ?? 0} />
-          <InfoRow label="Позиций на бирже (всего)" value={exchangeReconciliation?.counts?.exchange_positions ?? 0} />
-          {(exchangeReconciliation?.mismatches || []).map((item: any, idx: number) => (
-            <InfoRow key={`m${idx}`} label={reconciliationLabel(item?.type)} value={reconciliationValue(item)} danger />
-          ))}
-          {(exchangeReconciliation?.warnings || []).map((item: any, idx: number) => (
-            <InfoRow key={`w${idx}`} label={reconciliationLabel(item?.type)} value={reconciliationValue(item)} />
-          ))}
-          {exchangeReconciliation?.note && <InfoRow label="Note" value={exchangeReconciliation.note} />}
-          {(exchangeReconciliation?.blockers || []).map((blocker: string, idx: number) => (
-            <InfoRow key={idx} label="Breaker" value={blocker} danger />
-          ))}
-          {exchangeReconciliation?.error && <InfoRow label="Error" value={exchangeReconciliation.error} danger />}
-        </Panel>
       </section>
 
       {/* (#live-preflight-2026-09-16) Пуск live = выбрать биржу и переключить
@@ -369,7 +307,7 @@ export default function HealthPage() {
               <ShieldCheck size={16} />
               {preflightLoading ? "Проверка..." : "Проверить счёт"}
             </button>
-            <span>ключи, режим счёта, капитал, ручные ордера на символах робота, гейты — ничего не меняет</span>
+            <span>ключи, режим счёта, конверт, рынки книг Дончиана, ручные ордера на символах робота — ничего не меняет</span>
           </div>
           {preflight?.error && <InfoRow label="Error" value={preflight.error} danger />}
           {preflight?.checks && (
@@ -414,9 +352,9 @@ export default function HealthPage() {
             <div>
               <h2 className="text-lg font-semibold text-emerald-200">Конверты капитала</h2>
               <p className="mt-1 text-xs text-emerald-100/60">
-                У каждого контура своя доля эквити. Доли и конверты — в МАРЖЕ; нотионал
-                позиций получается умножением на плечо контура. Превысить конверт нельзя.
-                Выключенный и пустой контур отдаёт долю направленным.
+                Деньгами торгует один контур — Дончиан (каскад, сетка и арбитраж удалены
+                28.12). Доля и конверт — в МАРЖЕ; нотионал позиций — умножение на плечо.
+                В 100% входят только контуры с реальными деньгами.
               </p>
             </div>
             {/* (#equity-is-margin-2026-09-20) Раньше здесь стояло одно число, и
@@ -982,46 +920,9 @@ function Empty({ text }: { text: string }) {
 // (#live-preflight-2026-09-16) Статусы из services/live_preflight.py.
 const PREFLIGHT_MARK: Record<string, string> = { ok: "✓", info: "·", warn: "!", fail: "✗" };
 
-// (#exchange-reconciliation-2026-09-16) Типы из services/exchange_reconciliation.py.
-const RECONCILIATION_LABELS: Record<string, string> = {
-  exchange_below_book: "На бирже меньше учёта",
-  exchange_above_book: "На бирже больше учёта",
-  stale_robot_order: "Зависший ордер робота",
-  orphan_robot_stop: "Стоп робота без сделки",
-  stray_robot_stop: "Лишний стоп робота",
-  exchange_stop_missing: "Нет стопа на бирже",
-  untracked_position_in_robot_margin_mode: "Позиция в режиме маржи робота",
-  stop_fetch_failed: "Стопы не прочитаны",
-};
-
-function reconciliationLabel(type: any) {
-  return RECONCILIATION_LABELS[String(type)] || String(type || "-");
-}
-
-function reconciliationValue(item: any) {
-  const where = [item?.symbol, item?.side, item?.margin_mode].filter(Boolean).join(" ");
-  if (item?.book_qty != null || item?.exchange_qty != null) {
-    return `${where} · учёт ${item?.book_qty ?? "-"} / биржа ${item?.exchange_qty ?? "-"}`;
-  }
-  if (item?.order_id) return `${where} · ордер ${item.order_id}`;
-  return where || "-";
-}
-
 function formatNumber(value: any) {
   const num = Number(value);
   if (!Number.isFinite(num)) return "-";
   return num.toFixed(4);
 }
 
-function formatDate(value: any) {
-  if (!value) return "-";
-  const date = new Date(String(value));
-  if (Number.isNaN(date.getTime())) return String(value);
-  return date.toISOString().replace("T", " ").replace(".000Z", "Z");
-}
-
-function shortPath(value: any) {
-  if (!value) return "-";
-  const text = String(value);
-  return text.length > 36 ? `...${text.slice(-33)}` : text;
-}

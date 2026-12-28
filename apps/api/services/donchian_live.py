@@ -370,8 +370,9 @@ def _mode_margin(mode: str) -> float:
 def robot_capital(prices: dict | None = None) -> tuple[float | None, dict]:
     """Капитал робота на бирже: свободные USDT счёта свопов + маржа и
     нереализованный результат live-позиций Дончиана (изолированная маржа и её
-    результат в свободный баланс не входят) + маржа live-сделок направленного
-    контура. Ручные позиции владельца роботу не принадлежат и не считаются."""
+    результат в свободный баланс не входят). Ручные позиции владельца роботу
+    не принадлежат и не считаются. (#bury-cascade-2026-12-28) Маржи
+    направленного контура больше нет — каскад удалён."""
     from services.donchian_engine import loaded_books
 
     ex = _executor()
@@ -387,23 +388,10 @@ def robot_capital(prices: dict | None = None) -> tuple[float | None, dict]:
             px = float((prices or {}).get(sym) or p.get("mark") or p["entry"])
             sign = 1.0 if p["side"] == "long" else -1.0
             own_upnl += float(p["qty"]) * (px - float(p["entry"])) * sign
-    directional = 0.0
-    try:
-        if ex.is_live():
-            from core.db import SessionLocal
-            from services import capital_envelopes as env
-
-            db = SessionLocal()
-            try:
-                directional = float(env.used_usdt(env.DIRECTIONAL, db=db) or 0.0)
-            finally:
-                db.close()
-    except Exception:  # noqa: BLE001
-        directional = 0.0
-    total = max(0.0, float(free) + own_margin + own_upnl + directional)
+    total = max(0.0, float(free) + own_margin + own_upnl)
     return total, {"source": "exchange", "free_usdt": round(float(free), 4),
                    "donchian_margin": round(own_margin, 4), "donchian_upnl": round(own_upnl, 4),
-                   "directional_margin": round(directional, 4), "robot_capital": round(total, 4)}
+                   "robot_capital": round(total, 4)}
 
 
 def envelope_capital(prices: dict | None = None) -> tuple[float | None, dict]:
@@ -915,19 +903,4 @@ def status(book, prices: dict | None = None, with_capital: bool = False) -> dict
                               "book_capital": round(env / n, 4) if env is not None else None}
         except Exception as exc:  # noqa: BLE001
             out["capital"] = {"error": str(exc)[:200]}
-    return out
-
-
-def exchange_footprint() -> list[dict]:
-    """Live-позиции и стопы Дончиана — для сверки направленного контура:
-    без них его стопы выглядели бы сиротами, а позиции — ручными. Книги не
-    создаёт: читает память процесса или строки БД (ошибка БД — исключение)."""
-    out = []
-    for st in _book_states():
-        for sym, p in st["positions"].items():
-            if str(p.get("mode")) != "live":
-                continue
-            out.append({"symbol": p.get("swap_symbol") or swap_symbol(sym), "side": p["side"],
-                        "margin_mode": p.get("margin_mode") or margin_mode(), "qty": float(p["qty"]),
-                        "stop_id": p.get("stop_order_id"), "tag": f"donchian:{st['tf']}:{sym}"})
     return out

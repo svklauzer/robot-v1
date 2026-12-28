@@ -50,7 +50,7 @@ def test_cell_names_keep_the_old_verdicts_and_add_the_new_ones():
 
 def test_chandelier_without_reversal_is_the_trailing_exit_of_the_07_12_measurement():
     cs = _walk(500, 5)
-    from services.vol_trend_test import atr
+    from services.indicators import atr
 
     a = atr(cs, tt.ATR_N)
     chan = H._channel_exit_fn("donchian", cs, 10)

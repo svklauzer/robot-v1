@@ -203,7 +203,7 @@ def symbol_trades(sym: str, cs: list, params: tuple, *, tf: str, variant: str, c
                   with_control: bool = True, entry: str = "close", exit_kind: str = "channel",
                   cache: dict | None = None) -> list[dict]:
     """Сделки правила и контроля по символу для ячейки (фильтр, вход, выход)."""
-    from services.vol_trend_test import atr
+    from services.indicators import atr
 
     cache = {} if cache is None else cache
     tf_ms = E.TF_MS[tf]
@@ -376,10 +376,10 @@ def _load(sym: str, tf: str, days: float) -> list:
 
 
 def _worker(tf: str) -> None:
-    from services import candle_store, tp_reachability
+    from services import candle_store, trade_costs
 
     groups = _groups()
-    cost_fn = lambda s: float(tp_reachability.round_trip_cost_pct(s))  # noqa: E731
+    cost_fn = lambda s: float(trade_costs.round_trip_cost_pct(s))  # noqa: E731
     try:
         acc: dict = {}        # (группа, ячейка, параметры) → сделки (_Acc)
         spans: dict = {}

@@ -1,19 +1,16 @@
-"""Проверка счёта перед включением live (#live-preflight-2026-09-16)."""
+"""Проверка счёта перед включением live (#live-preflight-2026-09-16).
+
+(#bury-cascade-2026-12-28) Каскад удалён: рубильники и рынки — Дончиана,
+символы робота на бирже — live-позиции книг. Проверки сайзинга, порогов,
+дневного лимита, гейтов допуска и позиций из paper каскада удалены вместе с ним.
+"""
 from __future__ import annotations
 
 from pathlib import Path
 
 import pytest
-from sqlalchemy import create_engine
-from sqlalchemy.orm import sessionmaker
 
 from core.config import settings
-from core.db import Base
-from models.bot import Bot
-from models.order import Order
-from models.position import Position
-from models.signal import Signal
-from models.user import User
 from services import live_preflight as lp
 from services.live_executor import LiveExecutor
 from services.live_preflight import LivePreflight
@@ -65,76 +62,56 @@ class _Exchange:
 @pytest.fixture(autouse=True)
 def _settings(monkeypatch):
     monkeypatch.setattr(settings, "ACTIVE_EXCHANGE", "okx")
-    monkeypatch.setattr(settings, "OKX_SYMBOLS", "XRP/USDT,BTC/USDT")
+    monkeypatch.setattr(settings, "DONCHIAN_SYMBOLS", "XRP/USDT,BTC/USDT", raising=False)
+    monkeypatch.setattr(settings, "DONCHIAN_EXTRA_SYMBOLS", "", raising=False)
     for key in ("OKX_API_KEY", "OKX_API_SECRET", "OKX_API_PASSPHRASE"):
         monkeypatch.setattr(settings, key, "set")
-    monkeypatch.setattr(settings, "TREND_MARGIN_MODE", "isolated")
-    # (#money-envelopes-2026-12-28) чистый счёт — доля направленных помещается в
-    # 100% капитала; отказ по конвертам — tests/test_money_envelopes_2026_12_28.py
+    monkeypatch.setattr(settings, "DONCHIAN_MARGIN_MODE", "isolated", raising=False)
+    monkeypatch.setattr(settings, "DONCHIAN_EXECUTION_MODE", "paper", raising=False)
+    monkeypatch.setattr(settings, "DONCHIAN_LIVE_ENABLED", False, raising=False)
+    monkeypatch.setattr(settings, "ENABLE_FUTURES", True)
+    monkeypatch.setattr(settings, "ENABLE_FUTURES_EXECUTION", True)
+    monkeypatch.setattr(lp, "TESTED_CCXT_VERSION", __import__("ccxt").__version__)
+    monkeypatch.setattr(type(settings), "production_blockers", lambda self: [])
+    # чистый счёт: доля Дончиана помещается, live-позиций у книг нет
     from services import capital_envelopes
 
     monkeypatch.setattr(capital_envelopes, "money_plan", lambda db=None, asking=None: {
         "rows": [], "used_pct": 0.0, "reserve_pct": 100.0, "blocked": {}, "paper": []})
-    monkeypatch.setattr(settings, "ENABLE_FUTURES", True)
-    monkeypatch.setattr(settings, "ENABLE_FUTURES_EXECUTION", True)
-    monkeypatch.setattr(settings, "FUTURES_LEVERAGE", 1)
-    monkeypatch.setattr(settings, "MAX_POSITION_MARGIN_PCT", 0.2)
-    monkeypatch.setattr(settings, "LIVE_MAX_ORDER_NOTIONAL_USDT", 250.0)
-    monkeypatch.setattr(settings, "RISK_PER_TRADE_PCT", 0.4)
-    monkeypatch.setattr(lp, "TESTED_CCXT_VERSION", __import__("ccxt").__version__)
-    from services import validation_gates
-
-    monkeypatch.setattr(validation_gates.ValidationGateService, "evaluate", lambda self, db, limit=None: {"blockers": []})
-    monkeypatch.setattr(type(settings), "production_blockers", lambda self: [])
+    monkeypatch.setattr(LivePreflight, "_robot_live_symbols", staticmethod(lambda: set()))
+    monkeypatch.setattr(LivePreflight, "_donchian_live_now", staticmethod(lambda: False))
 
 
-def _db(*, signals=()):
-    engine = create_engine("sqlite:///:memory:")
-    Base.metadata.create_all(bind=engine, tables=[User.__table__, Bot.__table__, Signal.__table__,
-                                                  Order.__table__, Position.__table__])
-    db = sessionmaker(bind=engine)()
-    db.add_all([User(email="owner@example.com", password_hash="x"),
-                Bot(user_id=1, name="Main Robot", status="running", mode="paper")])
-    db.flush()
-    for execution, margin in signals:
-        db.add(Signal(bot_id=1, symbol="XRP/USDT", side="short", status="opened", exchange="okx",
-                      entry_zone_json={"from": 1.4, "to": 1.41}, stop_price=1.5, tp_json={"tp1": 1.3, "tp2": 1.2},
-                      required_margin=margin,
-                      plan_json={"routing": {"market_type": "swap", "exchange_symbol": XRP, "side": "short",
-                                             "leverage": 1, "margin_mode": "isolated"},
-                                 "execution": {"mode": execution}}))
-    db.commit()
-    return db
+class _Bot:
+    config_json: dict = {}
 
 
-def _run(exchange, db=None):
+def _run(exchange, bot=None):
     executor = LiveExecutor.__new__(LiveExecutor)
     executor.client = exchange
-    db = db or _db()
-    bot = db.query(Bot).first()
-    return LivePreflight(executor).run(db, bot)
+    return LivePreflight(executor).run(None, bot or _Bot())
 
 
 def _check(result, check_id):
     return next(c for c in result["checks"] if c["id"] == check_id)
 
 
-def test_clean_account_is_ready_and_lists_the_switches():
+def test_clean_account_is_ready_and_lists_the_donchian_switches():
     result = _run(_Exchange())
 
     assert result["ready"] is True, [c for c in result["checks"] if c["status"] == "fail"]
-    assert {"ROBOT_MODE", "TRADING_MODE", "ENABLE_LIVE_ORDERS", "LIVE_EXECUTION_MODE"} <= set(result["switches_to_flip"])
+    assert {"DONCHIAN_EXECUTION_MODE", "DONCHIAN_LIVE_ENABLED"} <= set(result["switches_to_flip"])
     assert "ACTIVE_EXCHANGE" not in result["switches_to_flip"]
+    assert not {"ROBOT_MODE", "TRADING_MODE", "ENABLE_LIVE_ORDERS", "LIVE_EXECUTION_MODE"} & \
+        {s["key"] for s in result["switches"]}, "рубильники каскада удалены вместе с ним"
     assert _check(result, "exchange_activity")["status"] == "ok"
+    assert result["live_now"] is False
 
 
-def test_capital_is_free_margin_plus_robot_positions_with_config_leverage():
-    db = _db(signals=[("live", 200.0), ("paper", 300.0)])
-    capital = _check(_run(_Exchange(free=600.0), db), "capital")
-
-    assert capital["capital_usdt"] == 800.0 and capital["robot_live_margin_usdt"] == 200.0
-    assert capital["leverage"] == 1 and capital["max_order_notional_usdt"] == 160.0
-    assert capital["accounts"] == ["swap"]
+def test_the_markets_are_the_donchian_universe():
+    result = _run(_Exchange())
+    assert _check(result, "markets")["status"] == "ok" and "2 символов" in _check(result, "markets")["detail"]
+    assert LivePreflight._universe() == sorted([BTC, XRP])
 
 
 def test_account_mode_blocker_fails():
@@ -145,12 +122,11 @@ def test_account_mode_blocker_fails():
     assert _check(result, "account_mode")["status"] == "fail"
 
 
-def test_rejected_key_fails_access_and_capital():
+def test_rejected_key_fails_access():
     result = _run(_Exchange(balance_error=PermissionError("50113 Invalid Sign")))
 
     assert result["ready"] is False
     assert "50113" in _check(result, "balance")["detail"]
-    assert _check(result, "capital")["status"] == "fail"
 
 
 def test_missing_keys_fail(monkeypatch):
@@ -171,7 +147,7 @@ def test_manual_trading_is_reported_not_blocking():
         ],
         orders={XRP: [{"id": "m1", "clientOrderId": None, "side": "buy"}]},
         stops={BTC: [{"id": "m2", "clientOrderId": "", "side": "sell"},
-                     {"id": "r1", "clientOrderId": "rbtslexch00aa", "side": "buy"}]},
+                     {"id": "r1", "clientOrderId": "rbtdchsl00aa", "side": "buy"}]},
     )
     result = _run(exchange)
 
@@ -184,24 +160,32 @@ def test_manual_trading_is_reported_not_blocking():
     assert leftovers["status"] == "warn" and leftovers["orders"][0]["id"] == "r1"
 
 
-def test_positions_opened_in_paper_are_named():
-    db = _db(signals=[("paper", 100.0), ("dry_run", 100.0)])
-    check = _check(_run(_Exchange(), db), "paper_positions")
-    assert check["status"] == "warn" and len(check["signal_ids"]) == 2
+def test_a_donchian_live_position_and_its_stop_are_the_robots(monkeypatch):
+    monkeypatch.setattr(LivePreflight, "_robot_live_symbols", staticmethod(lambda: {BTC}))
+    exchange = _Exchange(
+        positions=[{"symbol": BTC, "side": "long", "contracts": 3.0, "marginMode": "isolated"}],
+        stops={BTC: [{"id": "r1", "clientOrderId": "rbtdchsl00aa", "side": "sell"}]},
+    )
+    result = _run(exchange)
+    assert _check(result, "exchange_activity")["status"] == "ok"
+
+
+def test_kill_switch_is_reported():
+    class _On:
+        config_json = {"kill_switch_enabled": True, "kill_switch_reason": "owner"}
+
+    assert _check(_run(_Exchange(), _On()), "kill_switch")["status"] == "warn"
+
+
+def test_config_blockers_fail(monkeypatch):
+    monkeypatch.setattr(type(settings), "production_blockers", lambda self: ["OWNER_API_TOKEN is not set"])
+    result = _run(_Exchange())
+    assert result["ready"] is False and _check(result, "production_blockers")["status"] == "fail"
 
 
 def test_untested_ccxt_version_warns(monkeypatch):
     monkeypatch.setattr(lp, "TESTED_CCXT_VERSION", "0.0.1")
     assert _check(_run(_Exchange()), "ccxt_version")["status"] == "warn"
-
-
-def test_validation_gates_block_live(monkeypatch):
-    from services import validation_gates
-
-    monkeypatch.setattr(validation_gates.ValidationGateService, "evaluate",
-                        lambda self, db, limit=None: {"blockers": ["positive_to_negative > 25%"]})
-    result = _run(_Exchange())
-    assert result["ready"] is False and _check(result, "validation_gates")["status"] == "fail"
 
 
 def test_preflight_runs_only_on_demand():
@@ -254,201 +238,3 @@ def test_request_shapes_run_on_the_pinned_ccxt():
         pytest.skip(f"окружение не по requirements.txt: стоит {ccxt.__version__}, "
                     f"закреплена {_pinned_ccxt()} — формы проверит CI")
     assert _declared_tested_ccxt() == ccxt.__version__
-
-
-def test_live_execution_mode_is_pinned_in_the_blueprint():
-    blueprint = (Path(__file__).resolve().parents[3] / "render.yaml").read_text(encoding="utf-8")
-    block = blueprint.split("key: LIVE_EXECUTION_MODE", 1)[1].split("- key:", 1)[0]
-    assert "value: dry_run" in block
-
-
-# ── пороги, заданные суммой (#sizing-scales-with-equity-2026-09-19) ─────────
-def _sized(monkeypatch, *, margin_pct=0.13, order_cap=250.0, leverage=1):
-    """Размер сделки на счёте задают три потолка сразу, а не один."""
-    monkeypatch.setattr(settings, "MAX_POSITION_MARGIN_PCT", margin_pct)
-    monkeypatch.setattr(settings, "LIVE_MAX_ORDER_NOTIONAL_USDT", order_cap)
-    monkeypatch.setattr(settings, "LIVE_MAX_ORDER_NOTIONAL_PCT", 0.0)
-    monkeypatch.setattr(settings, "FUTURES_LEVERAGE", leverage)
-
-
-def test_absolute_thresholds_are_measured_against_the_trade_size(monkeypatch):
-    """Сумма, откалиброванная под один счёт, на другом означает не то же самое.
-    Долю от номинала видно сразу, до первой пустой ленты решений."""
-    _sized(monkeypatch, margin_pct=0.5, order_cap=250.0)
-    monkeypatch.setattr(settings, "ANTI_DRAIN_MIN_EDGE_AFTER_COSTS_USDT", 1.20)
-    monkeypatch.setattr(settings, "ANTI_DRAIN_MIN_EDGE_AFTER_COSTS_PCT", 0.0)
-
-    check = _check(_run(_Exchange(free=500.0)), "absolute_thresholds")
-    edge = next(r for r in check["thresholds"] if r["key"] == "ANTI_DRAIN_MIN_EDGE_AFTER_COSTS_USDT")
-
-    # Сделка = min(экспозиция 500, маржевый потолок 250, потолок ордера 250) = 250.
-    assert check["notional_usdt"] == 250.0
-    assert edge["share_pct"] == pytest.approx(0.48, abs=1e-3)
-
-
-def test_the_trade_size_is_the_smallest_ceiling_not_the_order_cap(monkeypatch):
-    """Первая версия брала за номинал сам потолок ордера и завышала размер
-    сделки втрое, когда сильнее режет маржевый потолок."""
-    _sized(monkeypatch, margin_pct=0.13, order_cap=250.0)
-
-    check = _check(_run(_Exchange(free=600.0)), "absolute_thresholds")
-
-    # 600 × 0.13 × 1 = 78 — это меньше потолка ордера, значит оно и есть размер.
-    assert check["notional_usdt"] == pytest.approx(78.0, abs=1e-2)
-
-
-def test_the_order_cap_is_not_compared_against_itself(monkeypatch):
-    """Дефект первой версии: потолок размера сделки мерился долей от размера
-    сделки, то есть от себя — всегда ровно 100% и всегда «великоват»."""
-    _sized(monkeypatch, margin_pct=1.0, order_cap=250.0, leverage=5)
-
-    check = _check(_run(_Exchange(free=300.0)), "absolute_thresholds")
-    cap = next(r for r in check["thresholds"] if r["key"] == "LIVE_MAX_ORDER_NOTIONAL_USDT")
-
-    # База у потолка — экспозиция (300 × 5 = 1500), а не номинал: 250/1500 ≈ 16.7%.
-    assert cap["base"] == "exposure"
-    assert cap["share_pct"] == pytest.approx(16.6667, abs=1e-3)
-
-
-def test_an_order_cap_throttling_the_account_is_flagged(monkeypatch):
-    """250 при экспозиции 1500 — система торгует шестой частью доступного."""
-    _sized(monkeypatch, margin_pct=1.0, order_cap=250.0, leverage=5)
-
-    check = _check(_run(_Exchange(free=300.0)), "absolute_thresholds")
-
-    assert check["status"] == "warn"
-    assert "LIVE_MAX_ORDER_NOTIONAL_USDT" in check["heavy"]
-    assert check["exposure_usdt"] == 1500.0
-
-
-def test_an_adaptive_threshold_is_shown_but_not_blamed(monkeypatch):
-    """Гейт берёт min(сумма, 1% маржи): на малом счёте порог опускается сам, и
-    претензии к сумме нет. Первая версия ругалась и на него."""
-    _sized(monkeypatch, margin_pct=0.5, order_cap=250.0)
-    monkeypatch.setattr(settings, "MIN_NET_PNL_TP2_USDT", 1.5)
-
-    check = _check(_run(_Exchange(free=500.0)), "absolute_thresholds")
-    tp2 = next(r for r in check["thresholds"] if r["key"] == "MIN_NET_PNL_TP2_USDT")
-
-    assert tp2["base"] == "adaptive"
-    assert tp2["effective_usdt"] == pytest.approx(1.5, abs=1e-3)  # min(1.5, 250 × 1%)
-    assert "MIN_NET_PNL_TP2_USDT" not in check["heavy"]
-
-
-def test_a_threshold_too_heavy_for_the_account_is_flagged(monkeypatch):
-    _sized(monkeypatch, margin_pct=0.3, order_cap=90.0)
-    monkeypatch.setattr(settings, "ANTI_DRAIN_MIN_EDGE_AFTER_COSTS_USDT", 1.20)
-    monkeypatch.setattr(settings, "ANTI_DRAIN_MIN_EDGE_AFTER_COSTS_PCT", 0.0)
-
-    check = _check(_run(_Exchange(free=300.0)), "absolute_thresholds")
-
-    # 1.20 на номинал 90 — это 1.33%, то есть порог управляет отбором.
-    assert check["status"] == "warn"
-    assert "ANTI_DRAIN_MIN_EDGE_AFTER_COSTS_USDT" in check["heavy"]
-
-
-def test_a_threshold_already_replaced_by_a_share_is_not_a_complaint(monkeypatch):
-    """Если доля включена, сумма просто не работает — претензии к ней нет."""
-    _sized(monkeypatch, margin_pct=0.3, order_cap=90.0)
-    monkeypatch.setattr(settings, "ANTI_DRAIN_MIN_EDGE_AFTER_COSTS_USDT", 1.20)
-    monkeypatch.setattr(settings, "ANTI_DRAIN_MIN_EDGE_AFTER_COSTS_PCT", 0.48)
-
-    check = _check(_run(_Exchange(free=300.0)), "absolute_thresholds")
-    edge = next(r for r in check["thresholds"] if r["key"] == "ANTI_DRAIN_MIN_EDGE_AFTER_COSTS_USDT")
-
-    assert edge["scaling_on"] is True
-    assert "ANTI_DRAIN_MIN_EDGE_AFTER_COSTS_USDT" not in check["heavy"]
-
-
-def test_an_empty_account_says_so_instead_of_reporting_percentages(monkeypatch):
-    """На счёте 0.01 USDT сделка не состоится ни при каких порогах, и доли от
-    неё — шум: на них владелец пошёл бы чинить исправное."""
-    _sized(monkeypatch, margin_pct=0.13, order_cap=250.0)
-
-    check = _check(_run(_Exchange(free=0.01)), "absolute_thresholds")
-
-    assert check["status"] == "warn"
-    assert "не состоится" in check["detail"]
-    assert check["thresholds"] == []
-
-
-def test_unknown_capital_says_so_instead_of_guessing():
-    check = _check(_run(_Exchange(balance_error=PermissionError("50113"))), "absolute_thresholds")
-
-    assert check["status"] == "info" and "капитал неизвестен" in check["detail"]
-
-
-# ── риск против дневного лимита (#any-deposit-any-leverage-2026-09-20) ──────
-def test_the_daily_limit_can_stop_the_robot_after_two_stops(monkeypatch):
-    """Обе настройки — доли капитала, и по отдельности выглядят разумными.
-    Вместе они задают, сколько стопов подряд робот переживёт, и это число
-    нигде не показывалось."""
-    monkeypatch.setattr(settings, "RISK_PER_TRADE_PCT", 1.5)
-    monkeypatch.setattr(settings, "MAX_DAILY_LOSS_PCT", 3.0)
-
-    check = _check(_run(_Exchange(free=300.0)), "risk_vs_daily_limit")
-
-    assert check["status"] == "warn"
-    assert check["stops_before_daily_limit"] == 2.0
-
-
-def test_a_workable_pair_is_not_a_complaint(monkeypatch):
-    monkeypatch.setattr(settings, "RISK_PER_TRADE_PCT", 0.4)
-    monkeypatch.setattr(settings, "MAX_DAILY_LOSS_PCT", 3.0)
-
-    check = _check(_run(_Exchange(free=300.0)), "risk_vs_daily_limit")
-
-    assert check["status"] == "ok"
-    assert check["stops_before_daily_limit"] == 7.5
-
-
-def test_the_effective_leverage_is_reported_not_the_configured_one(monkeypatch):
-    """Заданное плечо 10× при занятых 13% экспозиции — это 1.3×, и ощущение
-    масштаба ложное: размер сделки режет риск, а не плечо."""
-    monkeypatch.setattr(settings, "RISK_PER_TRADE_PCT", 0.4)
-    monkeypatch.setattr(settings, "MAX_DAILY_LOSS_PCT", 3.0)
-    monkeypatch.setattr(settings, "FUTURES_LEVERAGE", 10)
-    monkeypatch.setattr(settings, "LIVE_MAX_LEVERAGE", 10.0)
-
-    check = _check(_run(_Exchange(free=300.0)), "risk_vs_daily_limit")
-
-    assert check["exposure_usdt"] == 3000.0
-    assert check["effective_leverage"] < 2.0, check
-
-
-def test_the_anti_drain_limit_never_silently_outranks_the_general_one():
-    """(#risk-one-percent-2026-09-20) Дневных лимита ДВА, и anti-drain строже.
-    Пока он был 2% против общих 3%, поднятие общего не меняло ничего: робот
-    вставал по anti-drain. Настройка выглядит поднятой, поведение прежнее."""
-    from core.config import Settings
-
-    general = Settings.model_fields["MAX_DAILY_LOSS_PCT"].default
-    anti_drain = Settings.model_fields["ANTI_DRAIN_MAX_DAILY_LOSS_PCT"].default
-
-    assert anti_drain >= general, (
-        f"anti-drain {anti_drain}% сработает раньше общего {general}% и заменит его собой")
-
-
-def test_the_risk_pair_is_pinned_in_the_blueprint():
-    """Обе настройки торговые — значит живут и в config.py, и в render.yaml."""
-    blueprint = (Path(__file__).resolve().parents[3] / "render.yaml").read_text(encoding="utf-8")
-    from core.config import Settings
-
-    for key in ("RISK_PER_TRADE_PCT", "MAX_DAILY_LOSS_PCT", "ANTI_DRAIN_MAX_DAILY_LOSS_PCT"):
-        block = blueprint.split(f"key: {key}", 1)[1].split("- key:", 1)[0]
-        default = float(Settings.model_fields[key].default)
-        written = float(block.split('value: "', 1)[1].split('"', 1)[0])
-        assert written == default, f"{key}: блупринт {written}, код {default}"
-
-
-def test_five_simultaneous_stops_do_not_exceed_the_daily_limit():
-    """Портфельный потолок и дневной лимит должны сходиться: пять позиций по
-    риску не могут стоить больше, чем робот готов потерять за день."""
-    from core.config import Settings
-
-    risk = float(Settings.model_fields["RISK_PER_TRADE_PCT"].default)
-    positions = int(Settings.model_fields["ANTI_DRAIN_MAX_OPEN_POSITIONS"].default)
-    daily = float(Settings.model_fields["MAX_DAILY_LOSS_PCT"].default)
-
-    assert risk * positions <= daily, (
-        f"{positions} стопов подряд = {risk * positions}% против лимита {daily}%")

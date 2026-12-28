@@ -28,7 +28,7 @@ import time
 from datetime import datetime, timezone
 
 from services.htf_trend_test import FUNDING_PER_DAY_PCT
-from services.vol_trend_test import atr
+from services.indicators import atr
 
 ENTRY_N, EXIT_N, ATR_N, STOP_ATR = 20, 10, 20, 2.0
 LEVERAGE = 10.0
@@ -306,7 +306,7 @@ _LOCK = threading.Lock()
 
 
 def _worker(days: float, symbols: list[str]) -> None:
-    from services import candle_store, tp_reachability
+    from services import candle_store, trade_costs
     try:
         data = {}
         for idx, sym in enumerate(symbols):
@@ -323,7 +323,7 @@ def _worker(days: float, symbols: list[str]) -> None:
                 data[sym] = cs
         with _LOCK:
             _STATE["progress"] = "simulating"
-        result = run(data, lambda s: float(tp_reachability.round_trip_cost_pct(s)))
+        result = run(data, lambda s: float(trade_costs.round_trip_cost_pct(s)))
         with _LOCK:
             _STATE.update({"status": "done", "result": result, "finished_at": time.time()})
     except Exception as exc:  # noqa: BLE001
@@ -332,7 +332,7 @@ def _worker(days: float, symbols: list[str]) -> None:
 
 
 def start_or_get(days: float = 3000.0, refresh: bool = False) -> dict:
-    from services.vol_trend_test import _symbols
+    from services.indicators import universe_symbols as _symbols
 
     with _LOCK:
         st = dict(_STATE)

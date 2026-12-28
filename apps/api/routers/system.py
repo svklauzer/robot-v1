@@ -4,22 +4,12 @@ from core.config import settings
 from core.db import SessionLocal
 from core.security import require_owner_action
 from models.bot import Bot
-from services.billing_service import BillingService
-from services.revenue_metrics import RevenueMetricsService
-from services.market_connectivity import MarketConnectivityService
-from services.exchange_reconciliation import ExchangeReconciliationService
-from services.validation_gates import ValidationGateService
 from services.live_safety import LiveSafetyService
-from services.live_shadow import LiveShadowDriftService
-from services.ml_outcome_stats import MLOutcomeStatsService
+from services.market_connectivity import MarketConnectivityService
 from services.product_e2e_smoke import ProductE2ESmokeService
-from services.funding_arbitrage import FundingArbEngine
 from services.telegram_delivery_log import TelegramDeliveryLog
 from services.signal_broadcaster import SignalBroadcaster
 from services.telegram_router import TelegramRouter
-
-# Analytics summary callable — no circular import (analytics has no system deps)
-from routers.analytics import _analytics_summary_data
 
 router = APIRouter(prefix="/system", tags=["system"])
 
@@ -86,24 +76,6 @@ def system_kill_switch_smoke(payload: KillSwitchSmokeRequest | None = None):
         db.close()
 
 
-@router.get("/live-shadow/drift", dependencies=[Depends(require_owner_action)])
-def system_live_shadow_drift(limit: int = 20):
-    db = SessionLocal()
-    try:
-        return LiveShadowDriftService().report(db, limit=limit)
-    finally:
-        db.close()
-
-
-@router.get("/exchange-reconciliation", dependencies=[Depends(require_owner_action)])
-def exchange_reconciliation_status(symbol: str | None = None, force: bool = False):
-    db = SessionLocal()
-    try:
-        return ExchangeReconciliationService().check(db, symbol=symbol, force=force)
-    finally:
-        db.close()
-
-
 @router.post("/product-e2e-smoke", dependencies=[Depends(require_owner_action)])
 def system_product_e2e_smoke(payload: ProductE2ESmokeRequest | None = None):
     db = SessionLocal()
@@ -151,128 +123,66 @@ def system_exchange_diagnostics_all(timeout: float = 8.0):
 
 @router.get("/capital-envelopes", dependencies=[Depends(require_owner_action)])
 def system_capital_envelopes():
-    """(#capital-envelopes-2026-08-21) Кто на какую долю депозита претендует.
+    """(#capital-envelopes-2026-08-21, #bury-cascade-2026-12-28) Конверт капитала.
 
-    До этого три контура делили счёт вслепую: направленные 70% + арбитраж ~42%
-    (2 хеджа × 10.5% × 2 ноги) + сетка 5% ≈ 117% при капитале 950. Связи не было
-    — `used_margin()` перебирает только Signal. В live отказ по марже получил бы
-    не «лишний» контур, а тот, кто открылся последним.
-
-    Показывает заданные доли, фактические (с учётом переданных), занято и
-    свободно по каждому контуру.
-    """
+    После удаления каскада, сетки и арбитража (28.12) деньгами торгует один
+    контур — Дончиан. Капитал — капитал робота на бирже (свободные USDT свопов
+    + маржа и результат live-позиций Дончиана); биржа недоступна — null, это не
+    ноль. Доля, занятая маржа и правило «≤ 100% у контуров с деньгами»."""
     from services import capital_envelopes as envelopes
-    from services.arb_capital import available_equity
-    from services.live_executor import LIVE_EXECUTOR
 
-    db = SessionLocal()
+    equity, source = None, None
     try:
-        equity = available_equity()
-        shares = envelopes.effective_shares(db=db)
-        configured = envelopes.configured_shares()
-        # (#equity-is-margin-2026-09-20) Эквити здесь — КАПИТАЛ (маржа), плечо в
-        # него не входит: в бумаге это RISK_EQUITY_USDT целиком, в live —
-        # свободные USDT счёта. Конверт контура — тоже маржа. Нотионал, которым
-        # контур реально двигает рынок, получается умножением на плечо, и до сих
-        # пор нигде не показывался: одно и то же число «3000» читалось и как
-        # депозит, и как управляемая сумма.
-        configured_lev = float(getattr(settings, "FUTURES_LEVERAGE", 1) or 1)
-        directional_lev = float(LIVE_EXECUTOR._leverage_value(configured_lev))
-        grid_lev = max(1.0, float(getattr(settings, "GRID_LEVERAGE", 1.0) or 1.0))
+        from services import donchian_live
 
-        # (#money-envelopes-2026-12-28) в 100% — только контуры с реальными деньгами;
-        # своя сессия: чтение плана не должно ломать запросы ниже
-        money = envelopes.money_plan()
-        money_rows = {r["contour"]: r for r in money["rows"]}
+        equity, info = donchian_live.robot_capital()
+        source = ("капитал робота на бирже: свободные USDT свопов + маржа и результат live-позиций Дончиана"
+                  if equity is not None else f"биржа не ответила ({(info or {}).get('source')})")
+    except Exception as e:  # noqa: BLE001 — страница не падает из-за биржи
+        source = f"капитал не прочитан: {type(e).__name__}"
 
-        contours = []
-        total_used = 0.0
-        # Плечо у контуров РАЗНОЕ, и общим множителем его давать нельзя:
-        # направленные идут свопом под FUTURES_LEVERAGE, сетка — под своим
-        # GRID_LEVERAGE, а у funding arb спотовая нога фондируется целиком, и
-        # плеча на ней нет по построению.
-        # (#donchian-live-2026-12-10) У Дончиана плечо — своё у каждой позиции:
-        # наибольшее, при котором ликвидация isolated-позиции дальше стопа;
-        # здесь — потолок, номинал контура — верхняя граница.
-        donchian_lev = max(1.0, min(float(getattr(settings, "DONCHIAN_MAX_LEVERAGE", 10.0) or 1.0),
-                                    float(getattr(settings, "LIVE_MAX_LEVERAGE", 5.0) or 1.0)))
-        contour_leverage = {
-            envelopes.DIRECTIONAL: (directional_lev, "своп под FUTURES_LEVERAGE"),
-            envelopes.ARB: (1.0, "спотовая нога фондируется целиком — плеча нет"),
-            envelopes.GRID: (grid_lev, "GRID_LEVERAGE"),
-            envelopes.DONCHIAN: (donchian_lev, "потолок; плечо позиции — ликвидация дальше стопа"),
-        }
-        for key, label in (
-            (envelopes.DIRECTIONAL, "Направленные (тренд/скальп/range/CRT)"),
-            (envelopes.ARB, "Funding arb"),
-            (envelopes.GRID, "Grid"),
-            (envelopes.DONCHIAN, "Дончиан (live-книги)"),
-        ):
-            pct = float(shares.get(key, 0.0))
-            envelope = round(equity * pct / 100.0, 2)
-            lev, lev_note = contour_leverage[key]
-            used = envelopes.used_usdt(key, db=db)
-            if used is not None:
-                total_used += used
-            contours.append({
-                "contour": key,
-                "label": label,
-                "configured_pct": configured.get(key, 0.0),
-                "effective_pct": pct,
-                "envelope_usdt": envelope,
-                # Конверт — маржа; нотионал — то, чем контур двигает рынок.
-                "leverage": int(lev) if float(lev).is_integer() else lev,
-                "leverage_note": lev_note,
-                "notional_usdt": round(envelope * lev, 2),
-                "used_usdt": round(used, 2) if used is not None else None,
-                # Превышение конверта фактом — сигнал, что контур занял больше,
-                # чем ему отведено (возможен, если позиции открыты до правки долей).
-                "over_envelope": bool(used is not None and used > envelope + 0.01),
-                "note": (shares.get("_detail") or {}).get(key),
-                # в деньгах — доля входит в 100%; иначе бумага (доля — для расчёта размера)
-                "money": key in money_rows,
-                "money_blocked": (money["blocked"] or {}).get(key),
-            })
-
-        return {
-            "equity_usdt": round(equity, 2),
-            # Чем эквити НЕ является — чтобы число не читалось как управляемая сумма.
-            "equity_is_margin": True,
-            "equity_source": ("свободные USDT счёта исполнения"
-                              if LIVE_EXECUTOR.is_live() and bool(getattr(settings, "LIVE_SIZE_FROM_BALANCE", True))
-                              else "RISK_EQUITY_USDT (бумажный капитал)"),
-            "leverage": int(directional_lev) if directional_lev.is_integer() else directional_lev,
-            "leverage_configured": (int(configured_lev) if float(configured_lev).is_integer()
-                                    else configured_lev),
-            "leverage_cap": float(getattr(settings, "LIVE_MAX_LEVERAGE", 5.0)),
-            # Потолок-предохранитель режет FUTURES_LEVERAGE молча: заказанные 10×
-            # без поднятия LIVE_MAX_LEVERAGE дадут 5×, и позиции выйдут вдвое
-            # меньше ожидаемых. Видно это иначе только по размеру сделок.
-            "leverage_capped": bool(float(configured_lev) > directional_lev),
-            "exposure_usdt": round(equity * directional_lev, 2),
-            # (#no-static-position-size-2026-09-20) Чем ограничен размер ОДНОЙ
-            # сделки. Пока потолком стояли абсолютные 250 USDT, ответом почти
-            # всегда был именно он, и увидеть это было негде.
-            "trade_size": envelopes.trade_size_breakdown(equity, directional_lev),
-            "used_total_usdt": round(total_used, 2),
-            "used_total_pct": round(total_used / equity * 100.0, 2) if equity > 0 else 0.0,
-            "configured_total_pct": round(sum(configured.values()), 2),
-            "effective_total_pct": round(
-                sum(float(shares.get(k, 0.0))
-                    for k in (envelopes.DIRECTIONAL, envelopes.ARB, envelopes.GRID)), 2
-            ),
-            "released_pct": round(float(shares.get("_released_pct", 0.0)), 2),
-            # (#money-envelopes-2026-12-28) Сумма долей контуров с реальными деньгами и
-            # остаток до 100% — запас на просадку и комиссии. Доли бумажных контуров
-            # (configured_total_pct может быть больше 100) в него не входят.
-            "money_total_pct": round(float(money["used_pct"]), 2),
-            "reserve_pct": round(float(money["reserve_pct"]), 2),
-            "money": money,
-            "contours": contours,
-            "arb_leg_notional_usdt": envelopes.arb_leg_notional(equity=equity, db=db),
-        }
-    finally:
-        db.close()
+    shares = envelopes.effective_shares()
+    configured = envelopes.configured_shares()
+    money = envelopes.money_plan()
+    money_rows = {r["contour"]: r for r in money["rows"]}
+    # плечо позиции Дончиана своё (ликвидация дальше стопа); здесь потолок
+    lev = max(1.0, min(float(getattr(settings, "DONCHIAN_MAX_LEVERAGE", 10.0) or 1.0),
+                       float(getattr(settings, "LIVE_MAX_LEVERAGE", 5.0) or 1.0)))
+    contours, total_used = [], 0.0
+    for key in envelopes.MONEY_ORDER:
+        pct = float(shares.get(key, 0.0))
+        envelope = round(equity * pct / 100.0, 2) if equity is not None else None
+        used = envelopes.used_usdt(key)
+        if used is not None:
+            total_used += used
+        contours.append({
+            "contour": key,
+            "label": "Дончиан (live-книги)",
+            "configured_pct": configured.get(key, 0.0),
+            "effective_pct": pct,
+            "envelope_usdt": envelope,
+            "leverage": int(lev) if float(lev).is_integer() else lev,
+            "leverage_note": "потолок; плечо позиции — ликвидация дальше стопа",
+            "notional_usdt": round(envelope * lev, 2) if envelope is not None else None,
+            "used_usdt": round(used, 2) if used is not None else None,
+            "over_envelope": bool(used is not None and envelope is not None and used > envelope + 0.01),
+            "note": (shares.get("_detail") or {}).get(key),
+            "money": key in money_rows,
+            "money_blocked": (money["blocked"] or {}).get(key),
+        })
+    return {
+        "equity_usdt": round(equity, 2) if equity is not None else None,
+        "equity_is_margin": True,
+        "equity_source": source,
+        "used_total_usdt": round(total_used, 2),
+        "configured_total_pct": round(sum(configured.values()), 2),
+        "money_total_pct": round(float(money["used_pct"]), 2),
+        "released_pct": round(float(shares.get("_released_pct", 0.0)), 2),
+        # остаток до 100% у контуров с деньгами — запас на просадку и комиссии
+        "reserve_pct": round(float(money["reserve_pct"]), 2),
+        "contours": contours,
+        "money": money,
+    }
 
 
 @router.get("/config-effective", dependencies=[Depends(require_owner_action)])
@@ -317,42 +227,26 @@ def system_readiness():
 
 
 def _readiness_uncached():
+    """(#bury-cascade-2026-12-28) Готовность без удалённых контуров: блокеры
+    настроек и kill switch — жёсткие; сбои доставки Telegram и размыкатель
+    рыночных данных — предупреждения (в live — тоже жёсткие)."""
     db = SessionLocal()
     try:
-        analytics = _analytics_summary_data()
         telegram_delivery = TelegramDeliveryLog().summary(db, hours=24)
-        payments_data = BillingService().summary(db)
-        revenue = RevenueMetricsService().summary(db)
-        funding_arb = FundingArbEngine().summary(db)
         bot = db.query(Bot).filter(Bot.name == "Main Robot").first()
         live_safety = LiveSafetyService().snapshot(db=db, bot=bot)
-        ml_outcomes = MLOutcomeStatsService().safe_summary()
         market_connectivity = MarketConnectivityService().check("BTC/USDT")
-        exchange_reconciliation = ExchangeReconciliationService().check(db)
-        validation_gates = ValidationGateService().evaluate(db)
 
         hard_blockers = list(settings.production_blockers())
         hard_blockers.extend(live_safety.get("blockers", []))
-        if settings.ENABLE_FUNDING_ARB and not settings.ENABLE_FUTURES:
-            hard_blockers.append("funding arbitrage requires ENABLE_FUTURES=true")
 
         soft_warnings: list[str] = []
-        soft_warnings.extend(validation_gates.get("blockers") or [])
         if telegram_delivery.get("failed", 0) > 0:
             soft_warnings.append("telegram delivery has failures in the last 24h")
-        if ml_outcomes.get("stale"):
-            soft_warnings.append(
-                f"ML outcomes log is stale: latest_logged_at={ml_outcomes.get('latest_logged_at')} "
-                f"age_hours={ml_outcomes.get('latest_age_hours')}"
-            )
-        elif ml_outcomes.get("status") not in ["ok", "empty"]:
-            soft_warnings.append("ML outcomes summary is degraded")
         if market_connectivity.get("breaker_blocked"):
             soft_warnings.extend(
                 market_connectivity.get("blockers") or ["market connectivity breaker is blocked"]
             )
-        if exchange_reconciliation.get("blockers"):
-            soft_warnings.extend(exchange_reconciliation.get("blockers") or [])
 
         if settings.is_live_enabled:
             hard_blockers.extend(soft_warnings)
@@ -363,7 +257,6 @@ def _readiness_uncached():
             "ready" if not hard_blockers and not soft_warnings
             else ("paper_ready" if is_paper_mode and not hard_blockers else "blocked")
         )
-
         return {
             "status": effective_status,
             "ready": not hard_blockers,
@@ -371,32 +264,9 @@ def _readiness_uncached():
             "hard_blockers": hard_blockers,
             "warnings": soft_warnings,
             "blockers": hard_blockers,
-            "analytics": analytics,
             "telegram_delivery": telegram_delivery,
-            "payments": payments_data,
-            "revenue": revenue,
-            "funding_arb": funding_arb,
             "live_safety": live_safety,
-            "ml_outcomes": ml_outcomes,
             "market_connectivity": market_connectivity,
-            "exchange_reconciliation": exchange_reconciliation,
-            "validation_gates": validation_gates,
-            "required_gates": {
-                "closed_validation_signals": validation_gates.get("min_closed", 200),
-                "failed_setup_exit_share_max_pct": validation_gates.get("failed_setup_max_pct", 35.0),
-                "positive_then_negative_max_pct": validation_gates.get("positive_then_negative_max_pct", 25.0),
-                "telegram_delivery_sla_min_pct": 99.0,
-                "adaptive_mfe_capture_enabled": bool(getattr(settings, "MFE_CAPTURE_ENABLED", True)),
-                "adaptive_mfe_capture_start_pct": getattr(settings, "MFE_CAPTURE_START_PCT", 0.65),
-                "adaptive_mfe_capture_drawdown_pct": getattr(settings, "MFE_CAPTURE_DRAWDOWN_PCT", 0.30),
-                "adaptive_mfe_capture_protect_share": getattr(settings, "MFE_CAPTURE_PROTECT_SHARE", 0.35),
-                "market_connectivity_max_latency_ms": getattr(
-                    settings, "MARKET_CONNECTIVITY_MAX_LATENCY_MS", 5000
-                ),
-                "market_connectivity_max_spread_pct": getattr(
-                    settings, "MARKET_CONNECTIVITY_MAX_SPREAD_PCT", 0.75
-                ),
-            },
         }
     finally:
         db.close()

@@ -170,35 +170,6 @@ def test_the_cap_holds_on_what_is_actually_sent(executor, monkeypatch):
 
 # ── план сделки: BTC больше не втрое крупнее ────────────────────────────────
 
-class _CostEngine:
-    def estimate(self, symbol, market_type, side, entry_price, exit_price, qty, liquidity,
-                 leverage, entry_liquidity=None):
-        # (#sync-reverted-the-entry-type-2026-09-20) Лимитный вход стал дефолтом,
-        # и сайзинг теперь всегда сообщает ставку входной ноги.
-        from types import SimpleNamespace
-        gross = (entry_price - exit_price) * qty if str(side).lower() in ("short", "sell") \
-            else (exit_price - entry_price) * qty
-        return SimpleNamespace(net_pnl=gross)
-
-
-def test_btc_swap_plan_respects_the_notional_cap(okx, monkeypatch):
-    from services.trade_plan import TradePlanBuilder
-
-    monkeypatch.setattr(settings, "ENABLE_FUTURES", True)
-    monkeypatch.setattr(settings, "LIVE_MAX_ORDER_NOTIONAL_PCT", 0.0)
-    monkeypatch.setattr(settings, "LIVE_MAX_ORDER_NOTIONAL_USDT", 250.0)
-    builder = TradePlanBuilder.__new__(TradePlanBuilder)
-    builder.htx = okx
-    builder.cost_engine = _CostEngine()
-
-    plan = builder.build_plan(
-        symbol="BTC/USDT", side="short", entry_price=76000.0, stop_price=76760.0,
-        tp1=75088.0, tp2=74480.0, balance_usdt=3000.0, risk_pct=0.4,
-    )
-    assert plan.is_valid, plan.reject_reason
-    assert plan.qty * 76000.0 <= 250.0 + 1e-6, f"нотионал {plan.qty * 76000.0:.1f} > кэп 250"
-    assert plan.qty == pytest.approx(0.0032)
-
 
 def test_contract_limits_are_reported_in_coins(okx):
     """Минимум OKX для BTC — 0.01 контракта = 0.0001 BTC, а не «0.01 BTC»."""

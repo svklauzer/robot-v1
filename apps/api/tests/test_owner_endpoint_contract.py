@@ -76,9 +76,10 @@ def _collect_routes() -> list[tuple[str, str, str, str]]:
 def test_route_table_is_discovered():
     """Страховка от «тест позеленел, потому что ничего не нашёл»."""
     routes = _collect_routes()
-    assert len(routes) > 60, f"найдено всего {len(routes)} маршрутов — разбор сломался"
+    # (#bury-cascade-2026-12-28) после удаления каскада, сетки и арбитража маршрутов ~60
+    assert len(routes) > 45, f"найдено всего {len(routes)} маршрутов — разбор сломался"
     paths = {route for _, route, _, _ in routes}
-    for expected in ("/bot/start", "/system/kill-switch", "/payments/checkout", "/telegram/webhook"):
+    for expected in ("/donchian/books", "/system/kill-switch", "/payments/checkout", "/telegram/webhook"):
         assert expected in paths, f"маршрут {expected} не найден — разбор неполон"
 
 

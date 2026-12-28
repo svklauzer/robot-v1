@@ -128,21 +128,3 @@ def test_okx_client_fails_fast_when_dns_is_down(monkeypatch):
     OKXClient._cb_open_until = 0.0
 
 
-def test_scan_path_is_off_the_event_loop():
-    """Регресс на первопричину: тяжёлый скан обязан уходить в поток.
-
-    Пока `analyze_symbol` и пред-проход бюджета вызывались синхронно внутри
-    `async def step`, любой сетевой сбой замораживал весь веб-процесс.
-    """
-    from pathlib import Path
-
-    src = Path(__file__).resolve().parents[1] / "workers" / "robot_loop.py"
-    text = src.read_text(encoding="utf-8")
-
-    assert "asyncio.to_thread(self.intelligence.analyze_symbol" in text, (
-        "analyze_symbol вернулся в event loop — сетевой сбой снова уронит сервис"
-    )
-    assert "asyncio.to_thread(\n                    self._compute_dynamic_budget" in text or \
-           "to_thread(self._compute_dynamic_budget" in text, (
-        "пред-проход бюджета вернулся в event loop"
-    )

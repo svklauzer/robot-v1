@@ -399,7 +399,7 @@ def _book_wfo(tf: str) -> dict:
 
 
 def _worker(tf: str) -> None:
-    from services import candle_store, tp_reachability
+    from services import candle_store, trade_costs
 
     def progress(msg: str) -> None:
         with _LOCK:
@@ -407,7 +407,7 @@ def _worker(tf: str) -> None:
 
     try:
         res = run(tf, _book_wfo(tf), tt._groups(), lambda s: tt._load(s, tf, W.DAYS[tf]),
-                  lambda s: float(tp_reachability.round_trip_cost_pct(s)), int(time.time() * 1000),
+                  lambda s: float(trade_costs.round_trip_cost_pct(s)), int(time.time() * 1000),
                   progress=progress, forget=lambda s: candle_store.forget(s, tf), paths=PATHS)
         res["finished_at"] = time.time()
         with _LOCK:
