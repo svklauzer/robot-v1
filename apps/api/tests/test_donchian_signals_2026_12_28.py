@@ -32,7 +32,7 @@ MAX_AGE = 60.0
 def _pos(tf="4h", symbol="BTC/USDT", side="long", minutes_ago=5, **kw):
     p = {"tf": tf, "symbol": symbol, "side": side, "entry": 100.0, "stop": 96.0, "stop_dist": 4.0,
          "opened_at": (NOW - timedelta(minutes=minutes_ago)).isoformat(), "mode": "live",
-         "exit_kind": "channel", "n": 20, "exit_n": 10, "notional": 1000.0}
+         "exit_kind": "channel", "n": 20, "exit_n": 10, "notional": 1000.0, "validated": True}
     p.update(kw)
     return p
 
@@ -89,6 +89,55 @@ def test_paper_timeframes_outside_the_money_set_are_not_announced():
     st, events = _plan(_state(), _snap(p), tfs=("1d", "4h", "1h"))
     assert events == []
     assert list(st["positions"].values())[0]["status"] == "skipped"
+
+
+def test_paper_cells_without_accept_never_reach_the_channels():
+    """Регресс первой версии: каналы получали каждую позицию книги, а на 1h
+    ~90% сделок — бумага ячеек без перевеса (шорты, ext long, правило 07.12)."""
+    p = _pos(side="short", mode="paper", validated=False)
+    st, events = _plan(_state(), _snap(p))
+    assert events == [] and list(st["positions"].values())[0]["status"] == "unproven"
+    _, events = _plan(st, _snap(dict(p, stop=90.0)))
+    assert events == []
+    _, events = _plan(st, _snap())
+    assert events == [], "выход позиции, чей вход не объявлялся, тоже молчит"
+
+
+def test_accepted_cell_left_on_paper_by_the_exchange_is_still_announced():
+    """Сигнал — решение стратегии: вход ячейки с accept, который биржа отклонила
+    (below_min_contract) и книга оставила на бумаге, подписчики получают."""
+    p = _pos(mode="paper", validated=True)
+    _, events = _plan(_state(), _snap(p))
+    assert [e["kind"] for e in events] == ["entry"]
+
+
+def test_snapshot_marks_validation_by_the_same_check_that_lets_money_in(monkeypatch):
+    from services import donchian_live as dl
+
+    class Book:
+        tf = "1h"
+        positions = {"BTC/USDT": dict(_pos(tf="1h", symbol="BTC/USDT", side="long")),
+                     "ETH/USDT": dict(_pos(tf="1h", symbol="ETH/USDT", side="short"))}
+        history, watch = [], {}
+
+    book = Book()
+    for p in book.positions.values():
+        p.pop("validated", None)
+    monkeypatch.setattr(de, "active_timeframes", lambda: ["1h"])
+    monkeypatch.setattr(de, "get_book", lambda tf, market=None: book)
+    monkeypatch.setattr(de, "loaded_books", lambda: [book])
+    seen = []
+    monkeypatch.setattr(dl, "cell_validated", lambda b, sym, side=None: seen.append((sym, side)) or side == "long")
+    snap = ds.snapshot()
+    marks = {p["symbol"]: p["validated"] for p in snap["positions"].values()}
+    assert marks == {"BTC/USDT": True, "ETH/USDT": False}
+    assert sorted(seen) == [("BTC/USDT", "long"), ("ETH/USDT", "short")]
+
+    def boom(*a, **k):
+        raise RuntimeError("no validation")
+
+    monkeypatch.setattr(dl, "cell_validated", boom)
+    assert not any(p["validated"] for p in ds.snapshot()["positions"].values()), "сбой проверки — не объявлять"
 
 
 def test_stale_entry_is_not_chased_and_its_exit_is_silent():

@@ -1,10 +1,15 @@
 """Сигналы Дончиана подписчикам FREE и VIP (#donchian-signals-2026-12-28).
 
 Продуктовый слой продавал сигналы каскада; 28.12 каскад удалён, и владелец
-решил перевести каналы на Дончиана. Каналы получают ровно те сделки, которые
-торгуют книги робота (paper = live): сигнал — решение стратегии, а не факт
-исполнения ордера владельца, поэтому позиция, оставшаяся на бумаге из-за
-конверта или отказа биржи, объявляется так же.
+решил перевести каналы на Дончиана. Каналы получают сделки ячеек, которые
+идут в деньги: сторона с вердиктом accept по символу (donchian_live.
+cell_validated — та же проверка, что пускает вход выше бумаги). Сигнал —
+решение стратегии, а не факт исполнения ордера владельца: позиция такой
+ячейки, оставшаяся на бумаге из-за конверта или отказа биржи, объявляется так
+же (paper = live). Бумажные сделки ячеек без accept — шорты, ext long на 1h,
+правило 07.12 без своего вердикта — это сбор доказательств, в каналы они не
+идут (#donchian-signals-validated-2026-12-28: первая версия объявляла все
+позиции книг, на 1h это ~90% сделок без перевеса).
 
 Как это работает. После прохода цикла Дончиана сверка сравнивает позиции
 книг с реестром объявленных (строка grid_state id=40):
@@ -26,6 +31,7 @@
   подписчики не видели, выход без входа только путает;
 * книги вне DONCHIAN_LIVE_TIMEFRAMES: бумажные таймфреймы — проверка
   гипотез, а не то, во что робот вкладывает деньги;
+* позиции ячеек без accept (статус unproven) — и их выходы тоже;
 * вход старше DONCHIAN_SIGNALS_MAX_ENTRY_AGE_MIN (сервис лежал, каналы были
   не настроены) — догонять старый пробой нельзя; выход такой позиции тоже
   молчит;
@@ -386,6 +392,8 @@ def plan(state: dict | None, snap: dict, *, now: datetime, tfs, max_age_min: flo
                 status = "pre"
             elif pos["tf"] not in tfs:
                 status = "skipped"
+            elif not pos.get("validated"):
+                status = "unproven"
             elif (now - opened).total_seconds() / 60.0 > max_age_min:
                 status = "stale"
             else:
@@ -491,10 +499,22 @@ def snapshot(extra_tfs=()) -> dict:
                 pos = dict(p)
                 pos["tf"] = tf
                 pos.setdefault("symbol", sym)
+                pos["validated"] = _validated(book, sym, p.get("side"))
                 out["positions"][key_of(tf, sym, p.get("opened_at"))] = pos
             out["history"][tf] = [dict(r) for r in list(book.history or [])[-300:]]
             out["watch"][tf] = {s: dict(w) for s, w in (book.watch or {}).items()}
     return out
+
+
+def _validated(book, symbol: str, side) -> bool:
+    """Ячейка стороны прошла проверку по символу — идёт в деньги. Сбой
+    проверки — не объявлять: лишний сигнал хуже пропущенного."""
+    try:
+        from services import donchian_live as dl
+
+        return bool(dl.cell_validated(book, symbol, side))
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def _archive_lookup(ent: dict) -> dict | None:

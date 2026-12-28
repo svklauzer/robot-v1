@@ -472,15 +472,14 @@ function eventLabel(kind: any) {
 }
 
 function signalStatusLabel(status: any) {
-  return status === "announced"
-    ? "да"
-    : status === "pre"
-      ? "нет — открыта до включения"
-      : status === "skipped"
-        ? "нет — ТФ не в деньгах"
-        : status === "stale"
-          ? "нет — вход устарел"
-          : "ещё не сверена";
+  const labels: Record<string, string> = {
+    announced: "да",
+    pre: "нет — открыта до включения",
+    skipped: "нет — ТФ не в деньгах",
+    unproven: "нет — ячейка без accept (бумага)",
+    stale: "нет — вход устарел",
+  };
+  return labels[String(status)] ?? "ещё не сверена";
 }
 
 function okLabel(v: any) {
